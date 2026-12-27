@@ -1,0 +1,8 @@
+.env
+data/
+__pycache__/
+*.pyc
+panel_shot.png
+panel_status.json
+panel_stop.flag
+custom_plan.json

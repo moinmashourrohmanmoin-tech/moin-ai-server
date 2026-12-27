@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.bak*
+custom_plan.json
+check*.py
+patch*.py
+*.log
+.env
+*.before_*
+*.b64

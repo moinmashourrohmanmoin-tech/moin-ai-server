@@ -1,0 +1,5 @@
+pyTelegramBotAPI
+selenium
+seleniumbase
+psutil
+Pillow

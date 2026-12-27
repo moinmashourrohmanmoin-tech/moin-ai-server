@@ -1,0 +1,15 @@
+services:
+  wingo-bot:
+    build: .
+    container_name: moin-ai-server
+    restart: unless-stopped
+    ports:
+      - "6080:6080"
+    env_file:
+      - .env
+    environment:
+      - HEADLESS=0
+      - PORT=6080
+    volumes:
+      - ./data:/app/data
+    shm_size: "1gb"
