@@ -1359,9 +1359,19 @@ def _bring_window_front(driver, where=""):
         pass
     # PHONE_FIX: Selenium size min-width-e atke gele wmctrl/xdotool diye
     # X window 412x915 force koro (Dockerfile-e wmctrl/xdotool ache).
-    for _cmd in (["wmctrl", "-r", ":ACTIVE:", "-e", "0,0,0,412,915"],
-                 ["xdotool", "search", "--name", "Firefox",
-                  "windowsize", "412", "915", "windowmove", "0", "0"]):
+    # VNC_FIX: fbsetbg dialog samne thakle :ACTIVE: oita-i hoto, Firefox
+    # pichone thakto. Dialog mere Firefox window activate+raise koro.
+    try:
+        subprocess.run(["pkill", "-f", "fbsetbg"], timeout=3,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+    for _cmd in (["xdotool", "search", "--onlyvisible", "--name",
+                  "Firefox|Tigro", "windowactivate", "--sync",
+                  "windowraise", "windowsize", "412", "915",
+                  "windowmove", "0", "0"],
+                 ["wmctrl", "-a", "Firefox"],
+                 ["wmctrl", "-r", ":ACTIVE:", "-e", "0,0,0,412,915"]):
         try:
             if shutil.which(_cmd[0]):
                 subprocess.run(_cmd, timeout=3,
@@ -1790,13 +1800,19 @@ PROMO_DISMISS_JS = r"""
     const r = d.getBoundingClientRect();
     if (r.width < 50 || r.height < 50) return;
     const txt = d.innerText || '';
-    if (!promoPat.test(txt) || betPat.test(txt)) return;
+    const imgTxt = Array.from(d.querySelectorAll('img')).map(
+        i => (i.alt || '') + ' ' + (i.src || '')).join(' ');
+    // VNC_FIX: promo chobi (5% bonus image), text-e promo word nai;
+    // chobi + nischit button holei promo, bet guard thaklei haat na.
+    if (betPat.test(txt)) return;
+    if (!promoPat.test(txt + ' ' + imgTxt) &&
+        !d.querySelector('img')) return;
     const btns = d.querySelectorAll(
         'button, .van-button, .van-dialog__confirm, ' +
         '.announcement-dialog__button, div[role="button"], ' +
         '.van-popup__close-icon, .dialog-close, .close-btn');
     for (const b of btns) {
-      const bt = (b.innerText || '').trim().toLowerCase();
+      const bt = (b.innerText || '').replace(/\s+/g, ' ').trim().toLowerCase();
       const cls = String(b.className || '');
       if (bt === 'নিশ্চিত করুন' || bt === 'confirm' || bt === 'close' ||
           bt === '×' || bt === '✕' || /close/i.test(cls)) {
@@ -1864,10 +1880,11 @@ MODAL_AUTO_DISMISSER_JS = """
             // PANEL_FIX: bet popup-e kokhono nischit/confirm click na.
             // Boro/choto/big/small/amount/chip/bet thakle dialog chharo.
             if (/(বড়|ছোট|\\bbig\\b|\\bsmall\\b|amount|chip)/i.test(rawTxt)) return;
-            if (/(bonus|christmas|new year|5%|promo|অভিনন্দন|announcement|usdt|notice|welcome)/i.test(rawTxt)) {
+            const _img = dialog.querySelector('img');  // VNC_FIX chobi promo
+            if (/(bonus|christmas|new year|5%|promo|অভিনন্দন|announcement|usdt|notice|welcome)/i.test(rawTxt) || _img) {
                 const btns = dialog.querySelectorAll('button, .van-button, .van-dialog__confirm, div[role="button"], .van-popup__close-icon, .dialog-close, .close-btn');
                 for (const confBtn of btns) {
-                    const bt = (confBtn.innerText || '').trim().toLowerCase();
+                    const bt = (confBtn.innerText || '').replace(/\s+/g, ' ').trim().toLowerCase();
                     const cls = String(confBtn.className || '');
                     if (bt === 'নিশ্চিত করুন' || bt === 'confirm' ||
                         bt === 'close' || bt === '×' || bt === '✕' ||
@@ -2626,6 +2643,7 @@ def execute_worker_login(chat_id, sid, phone, password, login_url, site_name, an
     _dismiss_promo(sid, "after_login", times=4)
     _inject_panel_home(sid, "after_login")
     _dismiss_promo(sid, "after_login_panel", times=2)
+    safe_tab_execute(sid, lambda drv: _bring_window_front(drv, "after_login"))  # VNC_FIX
     time.sleep(0.2)  # fix79
 
     emit_event_to_manager("PROGRESS_STAGE", {
@@ -2656,6 +2674,7 @@ def execute_worker_prepare_wingo(chat_id, sid, wingo_url, site_name):
     _dismiss_promo(sid, "prepare_start", times=3)
     _inject_panel_home(sid, "prepare_start",
                        sess.get("cur_bal") or sess.get("current_balance") or 0)
+    safe_tab_execute(sid, lambda drv: _bring_window_front(drv, "prepare_start"))  # VNC_FIX
     # fix10b: real balance lives on profile /#/main, Wingo wallet stays 0.00
     profile_bal = 0.0
     try:

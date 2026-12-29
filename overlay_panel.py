@@ -297,12 +297,16 @@ try {
     if (cs.display === 'none' || cs.visibility === 'hidden' ||
         r.width < 50 || r.height < 50) return;
     const txt = d.innerText || '';
-    if (!promoPat.test(txt) || betPat.test(txt)) return;
+    const imgTxt = Array.from(d.querySelectorAll('img')).map(
+        i => (i.alt || '') + ' ' + (i.src || '')).join(' ');
+    // VNC_FIX: promo chobi, text-e promo word nai; chobi+nischit hole promo
+    if (betPat.test(txt)) return;
+    if (!promoPat.test(txt + ' ' + imgTxt) && !d.querySelector('img')) return;
     const btns = d.querySelectorAll(
         'button, .van-button, .van-dialog__confirm, div[role="button"], ' +
         '.van-popup__close-icon, .dialog-close, .close-btn');
     for (const b of btns) {
-      const bt = (b.innerText || '').trim().toLowerCase();
+      const bt = (b.innerText || '').replace(/\s+/g, ' ').trim().toLowerCase();
       const cls = String(b.className || '');
       if (bt === 'নিশ্চিত করুন' || bt === 'confirm' || bt === 'close' ||
           bt === '×' || bt === '✕' || /close/i.test(cls)) {

@@ -10,8 +10,19 @@ echo "SERVER_FIX: Xvfb screen 412x915x24 on :99"
 Xvfb :99 -screen 0 412x915x24 -ac &
 sleep 2
 command -v xdpyinfo >/dev/null 2>&1 && xdpyinfo -display :99 2>/dev/null | grep -i dimensions || true
+# VNC_FIX: fluxbox style fbsetbg diye wallpaper bosate giye "can't find
+# an app to set background... Eterm" dialog screen-er samne atke thakto,
+# Firefox pichone pore kalo desktop dekhato. fbsetbg-ke no-op shim diye
+# dialog bondho, rootCommand-e xsetroot diye background.
+mkdir -p "$HOME/.local/bin" "$HOME/.fluxbox"
+printf '#!/bin/sh\nexit 0\n' > "$HOME/.local/bin/fbsetbg"
+chmod +x "$HOME/.local/bin/fbsetbg"
+export PATH="$HOME/.local/bin:$PATH"
+printf 'session.screen0.rootCommand: xsetroot -solid "#2b2b2b"\n' > "$HOME/.fluxbox/init"
+echo "VNC_FIX: fbsetbg dialog bondho (shim + rootCommand)"
 fluxbox >/dev/null 2>&1 &
 sleep 1
+pkill -f fbsetbg >/dev/null 2>&1 || true
 # BLACK_FIX: fluxbox pore root background kalo kore dito; tai fluxbox-er
 # pore non-black background boshao, fluxbox na cholle abar chalu koro.
 if ! pgrep -x fluxbox >/dev/null 2>&1; then
