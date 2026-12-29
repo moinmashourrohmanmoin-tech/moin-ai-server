@@ -83,6 +83,18 @@ logging.basicConfig(
 logger = logging.getLogger("WORKER_NODE")
 
 # PANEL_FIX: overlay panel helpers (never break betting)
+def _cap_target(balance, target):
+    """AUDIT_FIX: absurd target (bal 40, target 10040) cap balance+50%."""
+    try:
+        bal = float(balance or 0); tgt = float(target or 0)
+    except Exception:
+        return float(target or 0)
+    if bal > 0 and tgt > bal * 1.5:
+        capped = round(bal * 1.5, 2)
+        print(f"[WORKER] TARGET_CAPPED bal={bal:.2f} target={tgt:.2f} -> {capped:.2f}", flush=True)
+        return capped
+    return tgt
+
 def _panel_status(sess, state, target_goal, total_steps, remaining_seconds):
     try:
         plan = state.get("locked_plan") or []
@@ -98,6 +110,7 @@ def _panel_status(sess, state, target_goal, total_steps, remaining_seconds):
             "period": state.get("last_bet_period") or "",
             "remaining": remaining_seconds,
             "wins": state.get("wins", 0), "losses": state.get("losses", 0),
+            "trading": bool(sess.get("is_trading")),
         }
     except Exception:
         return {"status": "SCAN..."}
@@ -111,43 +124,106 @@ def _panel_tick(sid, sess, state, target_goal, total_steps, remaining_seconds):
             return True
         status = _panel_status(sess, state, target_goal, total_steps, remaining_seconds)
         _panel.write_status(status, throttle=1.0)
-        # PANEL_FIX: video-like combined view-er jonno game page screenshot.
-        # Shudhu bet dispatch window (6-24s) er BAIRE, 4s throttle-e, jate
-        # screenshot kokhono bet miss na koray. HUD lukiye clean shot ney,
-        # web panel-e panel-ta screenshot-er opore boshe (video-r moto).
-        _shot_due = (
-            not (6 <= (remaining_seconds or 0) <= 24)
-            and time.time() - float(state.get("panel_shot_last", 0) or 0) >= 4.0)
-        if _shot_due:
-            state["panel_shot_last"] = time.time()
+        # NO_SHOT_FIX: screenshot capture bondho (page atke jeto).
+        # Shudhu panel status update, kono chobi na.
         def _upd(drv):
             r = drv.execute_script(_panel.PANEL_UPDATE_JS, json.dumps(status))
             if isinstance(r, dict) and r.get("need_init"):
                 drv.execute_script(_panel.PANEL_INIT_JS)
                 r = drv.execute_script(_panel.PANEL_UPDATE_JS, json.dumps(status))
-            if _shot_due:
-                try:
-                    drv.execute_script(
-                        "var h=document.getElementById('drx-prediction-hud');"
-                        "if(h)h.style.visibility='hidden';")
-                    _png = drv.get_screenshot_as_png()
-                    drv.execute_script(
-                        "var h=document.getElementById('drx-prediction-hud');"
-                        "if(h)h.style.visibility='visible';")
-                    if isinstance(r, dict):
-                        r = dict(r, _shot=_png)
-                except Exception:
-                    pass
             return r
         r = safe_tab_execute(sid, _upd, timeout=3.0)
-        if isinstance(r, dict) and r.get("_shot"):
-            _panel.save_shot(r["_shot"])  # PANEL_FIX: fail-safe atomic write
+        if isinstance(r, dict) and r.get("promo"):
+            print("[WORKER] PANEL_FIX promo popup dismissed", flush=True)
         if isinstance(r, dict) and r.get("stop"):
             _panel.request_stop()
             return True
     except Exception:
         pass
     return False
+
+
+def _panel_idle_watcher(chat_id, sid, site_name):
+    """PANEL_FIX: login+WINGO ready-r por panel-e START TRADE chaple
+    Telegram START charai trading shuru. STOP-e session/browser bondho
+    na kore pause, panel-e abar START ashe."""
+    sess = active_sessions.get(sid)
+    if not sess or _panel is None or sess.get("panel_watcher"):
+        return
+    sess["panel_watcher"] = True
+    try:
+        while active_sessions.get(sid) is sess and not sess.get("is_trading"):
+            bal = float(sess.get("cur_bal") or sess.get("current_balance") or 0)
+            # AUDIT_FIX: bal 0 hole START chirodin blocked thakto; majhe
+            # majhe API/DOM theke balance refresh koro (6s throttle).
+            if bal <= 0 and time.time() - float(sess.get("panel_bal_ts", 0) or 0) >= 6:
+                sess["panel_bal_ts"] = time.time()
+                try:
+                    _rb = _fix21_refresh_api_balance(sess)
+                    if not _rb:
+                        _rb = safe_tab_execute(sid, lambda drv: drv.execute_script(FAST_FETCH_BALANCE_JS), timeout=3.0)
+                    if _rb and float(_rb) > 0:
+                        bal = float(_rb)
+                        sess["cur_bal"] = bal; sess["current_balance"] = bal
+                except Exception:
+                    pass
+            steps = max(2, min(10, int(sess.get("total_steps") or 5)))
+            target = _cap_target(bal, float(sess.get("target_goal") or 0))
+            if target <= bal:
+                target = round(bal * 1.10, 2) if bal > 0 else 0
+            plan = sess.get("step_plan") or []
+            status = {
+                "balance": bal, "target": target,
+                "bet": plan[0] if plan else "--", "step": 1,
+                "total_steps": steps, "signal": "SCAN",
+                "status": "READY - START TRADE chap dao",
+                "period": "", "remaining": 30 - (bst_now().second % 30),
+                "wins": sess.get("wins", 0), "losses": sess.get("losses", 0),
+                "trading": False,
+            }
+            _panel.write_status(status, throttle=1.0)
+            def _upd(drv):
+                r = drv.execute_script(_panel.PANEL_UPDATE_JS, json.dumps(status))
+                if isinstance(r, dict) and r.get("need_init"):
+                    drv.execute_script(_panel.PANEL_INIT_JS)
+                    r = drv.execute_script(_panel.PANEL_UPDATE_JS, json.dumps(status))
+                return r
+            r = safe_tab_execute(sid, _upd, timeout=3.0)
+            if isinstance(r, dict) and r.get("promo"):
+                print("[WORKER] PANEL_FIX promo popup dismissed", flush=True)
+            start = _panel.start_requested() or (
+                isinstance(r, dict) and r.get("start"))
+            if start:
+                _panel.clear_start(); _panel.clear_stop()
+                safe_tab_execute(sid, lambda drv: drv.execute_script(
+                    "window.__PANEL_START=false;window.__PANEL_STOP=false;"))
+                if not sess.get("wingo_ready_done") or bal <= 0:
+                    print(f"[WORKER] PANEL START TRADE blocked: "
+                          f"wingo_ready={bool(sess.get('wingo_ready_done'))} bal={bal}",
+                          flush=True)
+                    time.sleep(2.0); continue
+                sess["total_steps"] = steps
+                sess["target_goal"] = target
+                sess["target_profit"] = round(target - bal, 2)
+                sess["start_bal"] = bal
+                try:
+                    sess["step_plan"] = calculate_html_martingale_steps(
+                        bal, steps, target_goal=target, step=1)["int_steps"]
+                except Exception:
+                    sess["step_plan"] = []
+                sess["is_trading"] = True
+                print(f"[WORKER] PANEL START TRADE bal={bal:.2f} "
+                      f"target={target:.2f} steps={steps} plan={sess['step_plan']}",
+                      flush=True)
+                threading.Thread(target=worker_monitor_trading_loop,
+                                 args=(chat_id, sid, site_name),
+                                 daemon=True).start()
+                break
+            time.sleep(2.0)
+    except Exception as _e:
+        print(f"[WORKER] PANEL idle watcher error: {_e}", flush=True)
+    finally:
+        sess["panel_watcher"] = False
 
 # ==============================================================================
 # AUTOMATIC DEPENDENCY BOOTSTRAPPER
@@ -260,9 +336,16 @@ def _fix59_small_balance_plan(balance, steps, target_goal=0, step=1):
             _plan = [int(v) for v in _json.load(_f)]
         if 2 <= len(_plan) <= 10 and all(
                 v >= 1 for v in _plan):
-            print("[WORKER] CUSTOM_PLAN", _plan,
-                  "total=", sum(_plan), flush=True)
-            return _plan
+            # AUDIT_FIX: balance kome gele custom total balance-er beshi
+            # hole shesh step all-in/cap hoto; tokhon auto plan nao.
+            if float(balance or 0) > 0 and sum(_plan) > int(float(balance)):
+                print("[WORKER] CUSTOM_PLAN_TOO_BIG", _plan,
+                      "total=", sum(_plan), "balance=", balance,
+                      "-> auto plan", flush=True)
+            else:
+                print("[WORKER] CUSTOM_PLAN", _plan,
+                      "total=", sum(_plan), flush=True)
+                return _plan
     except Exception:
         pass
     balance = float(balance)
@@ -718,6 +801,134 @@ def _fix20_place_wingobet(token, issue, side, amount=1):
     return ok, res
 
 
+# UI_CLICK_VISUAL: video-r moto BIG/SMALL button-e visible click, kintu
+# asol bet API diyei. Popup khulle confirm/amount chip-e kokhono click na,
+# shudhu close/cancel/Escape diye bondho. Vul/purple bet atkate exact
+# text Big/Small/Bengali boro/choto chara onno kichu click hobe na.
+# History table-eo boro/choto thake, tai Bengali match-e boro button
+# (width>=80,height>=30) ba cursor:pointer lagbe.
+UI_CLICK_VISUAL_JS = r"""
+const side = String(arguments[0] || '').toUpperCase();
+const hud = document.getElementById('drx-prediction-hud');
+let best = null, bestScore = -1;
+document.querySelectorAll('body *').forEach(function(e){
+  if (hud && (e === hud || hud.contains(e))) return;
+  if (e.id === 'panel-bet-label') return;
+  const txt = (e.innerText || '').trim();
+  const isBn = (txt === 'বড়' || txt === 'ছোট');
+  const txtSide = (txt === 'বড়' || /^big$/i.test(txt)) ? 'BIG'
+    : (txt === 'ছোট' || /^small$/i.test(txt)) ? 'SMALL' : null;
+  if (txtSide !== side) return;
+  const r = e.getBoundingClientRect();
+  const cs = getComputedStyle(e);
+  if (cs.display === 'none' || cs.visibility === 'hidden') return;
+  const pointer = cs.cursor === 'pointer' ||
+    (e.parentElement && getComputedStyle(e.parentElement).cursor === 'pointer');
+  if (isBn && !((r.width >= 80 && r.height >= 30) || pointer)) return;
+  if (r.width < 30 || r.height < 20 ||
+      r.width > window.innerWidth * 0.6 || r.height > 200) return;
+  let score = Math.min(r.width * r.height / 1000, 60);
+  if ((e.tagName || '') === 'BUTTON' ||
+      e.getAttribute('role') === 'button') score += 100;
+  if (pointer) score += 50;
+  if (r.top < window.innerHeight * 0.75) score += 30;
+  if (score > bestScore) { bestScore = score; best = e; }
+});
+if (!best) return false;
+try { best.scrollIntoView({block: 'center'}); } catch(err){}
+best.click();
+return true;
+"""
+
+UI_POPUP_CLOSE_JS = r"""
+const hud = document.getElementById('drx-prediction-hud');
+function vis(e){
+  const r = e.getBoundingClientRect();
+  const cs = getComputedStyle(e);
+  return r.width > 0 && r.height > 0 &&
+    cs.display !== 'none' && cs.visibility !== 'hidden';
+}
+let target = null;
+const sels = ['.van-popup__close-icon', '.dialog-close',
+  '[aria-label="close" i]', '[aria-label="cancel" i]'];
+for (const sel of sels) {
+  for (const e of document.querySelectorAll(sel)) {
+    if (hud && (e === hud || hud.contains(e))) continue;
+    if (vis(e)) { target = e; break; }
+  }
+  if (target) break;
+}
+if (!target) {
+  for (const e of document.querySelectorAll('body *')) {
+    if (hud && (e === hud || hud.contains(e))) continue;
+    const txt = (e.innerText || '').trim().toLowerCase();
+    if (['×', '✕', 'close', 'cancel', 'বন্ধ', 'বাতিল'].includes(txt) && vis(e)) {
+      const r = e.getBoundingClientRect();
+      if (r.width <= 300 && r.height <= 100) { target = e; break; }
+    }
+  }
+}
+if (target) { target.click(); return true; }
+document.dispatchEvent(new KeyboardEvent('keydown',
+  {key: 'Escape', code: 'Escape', bubbles: true}));
+return false;
+"""
+
+UI_POPUP_VISIBLE_JS = r"""
+const hud = document.getElementById('drx-prediction-hud');
+for (const e of document.querySelectorAll(
+    '.van-popup, .van-dialog, .dialog, [class*="popup" i], [class*="modal" i]')) {
+  if (hud && (e === hud || hud.contains(e))) continue;
+  const r = e.getBoundingClientRect();
+  const cs = getComputedStyle(e);
+  if (r.width > 50 && r.height > 50 &&
+      cs.display !== 'none' && cs.visibility !== 'hidden') return true;
+}
+return false;
+"""
+
+
+def _ui_click_visual(sid, side):
+    """Visible BIG/SMALL click + popup close, confirm chara. Fail holeo
+    API bet cholbe; ekhane kokhono exception bahire jabe na."""
+    clicked = False
+    closed = False
+    try:
+        clicked = bool(safe_tab_execute(
+            sid, lambda drv: drv.execute_script(UI_CLICK_VISUAL_JS, side),
+            timeout=3.0))
+        if clicked:
+            time.sleep(0.9)
+            # AUDIT_FIX: popup na khulle onno close/cancel-e click na
+            _vis = safe_tab_execute(
+                sid, lambda drv: drv.execute_script(UI_POPUP_VISIBLE_JS),
+                timeout=3.0)
+            if not _vis:
+                closed = True
+            else:
+                closed = bool(safe_tab_execute(
+                    sid, lambda drv: drv.execute_script(UI_POPUP_CLOSE_JS),
+                    timeout=3.0))
+            time.sleep(0.3)
+            still = safe_tab_execute(
+                sid, lambda drv: drv.execute_script(UI_POPUP_VISIBLE_JS),
+                timeout=3.0)
+            if still:
+                closed = bool(safe_tab_execute(
+                    sid, lambda drv: drv.execute_script(UI_POPUP_CLOSE_JS),
+                    timeout=3.0)) or closed
+                time.sleep(0.2)
+                still = safe_tab_execute(
+                    sid, lambda drv: drv.execute_script(UI_POPUP_VISIBLE_JS),
+                    timeout=3.0)
+            closed = not bool(still)
+    except Exception as _e:
+        print(f"[WORKER] UI_CLICK_VISUAL warning: {_e}", flush=True)
+    print(f"[WORKER] UI_CLICK_VISUAL side={side} clicked={clicked} "
+          f"popup_closed={closed}", flush=True)
+    return clicked, closed
+
+
 def _fix21_fetch_result_side(issue):
     """আসল draw history থেকে নির্দিষ্ট issue-র BIG/SMALL ফেরত দেয়।"""
     try:
@@ -812,13 +1023,7 @@ def _fix21_sync_stats(sess, state, chat_id, sid, site_name):
             "total_steps": int(sess.get("total_steps") or 7),
             "is_trading": sess.get("is_trading", False),
         })
-        _shot = ""
-        # FAST_LOOP_FIX: photo 90s-e ekbar, na hole
-        # screenshot-e round miss hoy.
-        if time.time() - float(
-                sess.get("last_shot_ts", 0) or 0) >= 90:
-            sess["last_shot_ts"] = time.time()
-            _shot = _fix28_capture_shot(sess, navigate=False, overlay=True)  # fix80 fast photo
+        _shot = ""  # NO_SHOT_FIX: telemetry photo bondho, stats/balance sync thakbe
         emit_event_to_manager("LIVE_TELEMETRY", {
             "session_id": sid,
             "chat_id": chat_id,
@@ -1018,7 +1223,7 @@ def python_fetch_live_prediction(timeout: float = 10.0, step=1, balance=30, step
     if side not in ("BIG", "SMALL") or not period.isdigit():
         print(f"[WORKER] SIGNAL_JSON SKIP period={period!r} signal={side!r}", flush=True)
         return {"prediction": None, "confidence": 0, "period": period or None, "pattern": "SIGNAL_JSON_INVALID", "action": "SKIP", "history": []}
-    if remaining is not None and remaining < 4:
+    if remaining is not None and (remaining < 4 or remaining > 35):
         print(f"[WORKER] SIGNAL_JSON SKIP late period={period} {side} remaining={remaining}s", flush=True)
         return {"prediction": None, "confidence": 0, "period": period, "pattern": "SIGNAL_JSON_LATE", "action": "SKIP", "history": []}
     print(f"[WORKER] SIGNAL_JSON period={period} signal={side} remaining={remaining} reason={reason} (NO_FLIP)", flush=True)
@@ -1139,6 +1344,46 @@ def terminate_session_cleanly(session_id):
 # ==============================================================================
 # HARDENED BROWSER SESSION ISOLATION
 # ==============================================================================
+def _bring_window_front(driver, where=""):
+    """BLACK_FIX: fullscreen Xvfb/fluxbox-e kalo screen dito; window
+    0,0 412x915 bosiye samne ano, rect/title log-e proman."""
+    try:
+        driver.switch_to.window(driver.current_window_handle)
+    except Exception:
+        pass
+    try:
+        driver.set_window_position(0, 0)
+        driver.set_window_size(int(os.environ.get("WINDOW_W", "412")),
+                               int(os.environ.get("WINDOW_H", "915")))
+    except Exception:
+        pass
+    # PHONE_FIX: Selenium size min-width-e atke gele wmctrl/xdotool diye
+    # X window 412x915 force koro (Dockerfile-e wmctrl/xdotool ache).
+    for _cmd in (["wmctrl", "-r", ":ACTIVE:", "-e", "0,0,0,412,915"],
+                 ["xdotool", "search", "--name", "Firefox",
+                  "windowsize", "412", "915", "windowmove", "0", "0"]):
+        try:
+            if shutil.which(_cmd[0]):
+                subprocess.run(_cmd, timeout=3,
+                               env={**os.environ, "DISPLAY": ":99"},
+                               stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+    try:
+        driver.execute_script("window.focus();")
+    except Exception:
+        pass
+    try:
+        _r = driver.get_window_rect()
+        _iw = driver.execute_script(
+            "return window.innerWidth + 'x' + window.innerHeight")
+        print(f"[WORKER] BLACK_FIX window {where} rect={_r} "
+              f"inner={_iw} title={driver.title!r} "
+              f"url={driver.current_url}", flush=True)
+    except Exception as _e:
+        print(f"[WORKER] BLACK_FIX window {where} rect FAILED {type(_e).__name__}", flush=True)
+
 def allocate_session_tab(session_id, target_url):
     sess = active_sessions.get(session_id)
     if not sess:
@@ -1155,8 +1400,23 @@ def allocate_session_tab(session_id, target_url):
     options = FirefoxOptions()
     options.set_preference("dom.webdriver.enabled", False)
     options.set_preference("useAutomationExtension", False)
-    options.set_preference("general.useragent.override", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0")
-    
+    # SERVER_FIX: mobile UA, desktop UA-te Tigro wide desktop layout dey
+    options.set_preference("general.useragent.override", "Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
+    options.set_preference("dom.visibility.enabled", True)  # SERVER_FIX: page timer jeno theme na jay
+    options.set_preference("layout.css.devPixelsPerPx", "1.0")  # AUDIT_FIX: viewport 500 CSS px hoye computer layout asto
+    options.set_preference("browser.fullscreen.autohide", True)  # SERVER_FIX: chrome lukiye full screen
+    # PHONE_FIX: window 502 (Firefox min-width/sidebar) hoye computer
+    # layout asto. Launch arg + compact UI + sidebar bondho diye 412
+    # force koro; na holeo panel CSS #app/popup 412 column-e rakhe.
+    options.add_argument("--width=412")
+    options.add_argument("--height=915")
+    options.set_preference("browser.uidensity", 1)  # compact
+    options.set_preference("browser.compactmode.show", True)
+    options.set_preference("sidebar.revamp", False)
+    options.set_preference("browser.sidebar.alwaysOpen", False)
+    options.set_preference("browser.toolbars.bookmarks.visibility", "never")
+    options.set_preference("browser.tabs.inTitlebar", 0)
+
     if os.path.exists("/data/data/com.termux/files/usr/bin/firefox"):
         options.binary_location = "/data/data/com.termux/files/usr/bin/firefox"
 
@@ -1172,12 +1432,28 @@ def allocate_session_tab(session_id, target_url):
     driver.set_page_load_timeout(30)
     driver.set_script_timeout(18)
     driver.implicitly_wait(1.5)
-    driver.set_window_size(int(os.environ.get("WINDOW_W","400")), int(os.environ.get("WINDOW_H","800")))  # SERVER_FIX
+    try:  # SERVER_FIX: window phone size-e 0,0 theke boshao
+        driver.set_window_position(0, 0)
+        driver.set_window_size(int(os.environ.get("WINDOW_W", "412")),
+                               int(os.environ.get("WINDOW_H", "915")))
+    except Exception:
+        pass
+    # BLACK_FIX: fullscreen_window() Xvfb/fluxbox-e kalo screen dito,
+    # tai bad. Window 0,0 412x915-ei thakbe, niche bring-front log hobe.
 
     try:
         driver.get(target_url)
     except Exception as e:
         logger.warning(f"Initial navigation alert for {target_url}: {e}")
+
+    try:  # SERVER_FIX: asol viewport log-e proman (ekbar, launch-e)
+        _vp = driver.execute_script(
+            "return [window.innerWidth, window.innerHeight,"
+            " screen.width, screen.height].join('x')")
+        print(f"[WORKER] SERVER_FIX viewport={_vp}", flush=True)
+    except Exception:
+        pass
+    _bring_window_front(driver, "launch")
 
     sess["driver"] = driver
     sess["window_handle"] = driver.current_window_handle
@@ -1293,33 +1569,37 @@ def _fix36_ui_open_wingo(drv, base_url="https://www.tigro999.com"):  # fix42 Ama
         return (("wingo 30sec" in body and "অবশিষ্ট" in body and "বড়" in body and "ছোট" in body) or ("win go" in body and "big" in body and "small" in body))
     if is_wingo():
         return True
-    try:
-        drv.set_window_size(412, 915)
-        drv.execute_script("if(window.__SWEEPER_INTERVAL){clearInterval(window.__SWEEPER_INTERVAL);window.__SWEEPER_INTERVAL=null;}")
-    except Exception:
-        pass
+    # PHONE_FIX: sweeper interval clear korle promo popup home-e atke
+    # thakto. Clear na kore home-e giye promo dismiss + panel inject.
     drv.get(base_url.rstrip("/") + "/#/")
     time.sleep(1)  # fix79 fast home
     print("[WORKER] fix40 UI home ready", flush=True)
-    for _ in range(2):  # fix46 Amar Confirm modal আগে বন্ধ করো
+    try:
+        drv.execute_script(MODAL_AUTO_DISMISSER_JS)
+        if _panel is not None:
+            drv.execute_script(_panel.PANEL_INIT_JS)
+    except Exception:
+        pass
+    for _pi in range(6):  # PHONE_FIX: promo deri kore eleo bondho hobe
         try:
-            _modal_clicked = drv.execute_script("""
-                const btns = Array.from(document.querySelectorAll(
-                    '.announcement-dialog__button, button, div[role="button"]'));
-                const ann = document.querySelector('.announcement-dialog__button');
-                const btn = btns.find(el => el.offsetParent !== null &&
-                    ['confirm', 'নিশ্চিত করুন', 'ok'].includes(
-                        (el.innerText || '').trim().toLowerCase())) ||
-                    (ann && ann.offsetParent !== null ? ann : null);
-                if (btn) { btn.click(); return true; }
-                return false;
-            """)
+            _modal_clicked = drv.execute_script(PROMO_DISMISS_JS)
         except Exception:
-            _modal_clicked = False
-        print(f"[WORKER] fix46 modal confirm clicked={bool(_modal_clicked)}", flush=True)
-        if not _modal_clicked:
-            break
-        time.sleep(1)
+            _modal_clicked = 0
+        print(f"[WORKER] PHONE_FIX promo home try={_pi + 1} "
+              f"clicked={_modal_clicked}", flush=True)
+        if _modal_clicked:
+            time.sleep(0.7)
+            continue
+        # popup ekhono ashe nai hote pare; ektu opekkha kore abar dekho
+        if _pi < 2:
+            time.sleep(0.7)
+            continue
+        break
+    try:
+        if _panel is not None:
+            drv.execute_script(_panel.PANEL_INIT_JS)
+    except Exception:
+        pass
     _lot_clicked = drv.execute_script("""
         const els = Array.from(document.querySelectorAll('*')).filter(el =>
           el.children.length === 0 && ['Lottery','লটারি'].includes((el.textContent||'').trim()));
@@ -1333,6 +1613,10 @@ def _fix36_ui_open_wingo(drv, base_url="https://www.tigro999.com"):  # fix42 Ama
         return False
     print("[WORKER] fix40 Lottery clicked", flush=True)
     time.sleep(1.5)  # fix79 fast tile
+    try:
+        drv.execute_script(PROMO_DISMISS_JS)  # PHONE_FIX
+    except Exception:
+        pass
     clicked = drv.execute_script("""
         // fix43 DK WINGO text tile; Tigro image tile fallback
         const root = document.querySelector('.allGame') || document;
@@ -1351,6 +1635,10 @@ def _fix36_ui_open_wingo(drv, base_url="https://www.tigro999.com"):  # fix42 Ama
         return False
     for _ in range(16):
         time.sleep(0.5)
+        try:
+            drv.execute_script(PROMO_DISMISS_JS)  # PHONE_FIX
+        except Exception:
+            pass
         if is_wingo():
             print("[WORKER] fix40 UI WINGO OPEN OK", flush=True)
             return True
@@ -1358,7 +1646,9 @@ def _fix36_ui_open_wingo(drv, base_url="https://www.tigro999.com"):  # fix42 Ama
 
 
 def _fix28_capture_shot(sess, navigate=True, overlay=None):  # fix29 old photo dashboard
-    """fix28 SHOT screenshot: Wingo page + HUD overlay capture."""
+    """NO_SHOT_FIX: screenshot bondho. Page reroute/capture-e timer atke
+    jeto, tai sob caller-ke khali string dao; manager text-e fallback kore."""
+    return ""
     sid = sess.get("session_id")
     wingo_url = sess.get("wingo_url") or ""
     if navigate:
@@ -1406,7 +1696,7 @@ def _fix28_capture_shot(sess, navigate=True, overlay=None):  # fix29 old photo d
                 if _attempt == 6:
                     _fix36_ui_open_wingo(drv, wingo_url.split("/#/")[0])
             print(f"[SHOT] page={'wingo' if page_is_wingo else 'home'} ar_token_len={ar_len}", flush=True)
-            if overlay and page_is_wingo:  # fix90 live balance/period refresh
+            if overlay and page_is_wingo and _panel is None:  # PANEL_FIX: reroute page atke dey, panel thakle skip
                 try:
                     drv.execute_script("location.hash='#/';")  # fix92 no full refresh
                     time.sleep(0.5)
@@ -1449,7 +1739,7 @@ def _fix28_capture_shot(sess, navigate=True, overlay=None):  # fix29 old photo d
                       }
                     });
                     const hud=document.getElementById('drx-prediction-hud');
-                    if(hud){hud.style.cssText='position:fixed;top:8px;right:8px;z-index:999999;background:#050505;border:2px solid #00c853;border-radius:4px;padding:8px;color:#fff;font-family:monospace;width:190px;pointer-events:none;';
+                    if(hud && !document.getElementById('panel-stop-btn')){hud.style.cssText='position:fixed;top:8px;right:8px;z-index:999999;background:#050505; /* PANEL_FIX: purono HUD panel-ke overwrite korbe na */border:2px solid #00c853;border-radius:4px;padding:8px;color:#fff;font-family:monospace;width:190px;pointer-events:none;';
                     hud.innerHTML=`<div style="font-weight:bold">WINZY-<br>MARTINGALE</div>
                     <div style="border:1px solid #333;padding:6px;margin:6px 0;text-align:center">LIVE BAL / PROFIT<br><b style="font-size:18px">${arguments[0]}</b></div>
                     <div>AI: <span style="color:#00e5ff">MXMOINFF_AI_ATO_BET PANEL API</span></div>
@@ -1486,27 +1776,117 @@ def _fix28_capture_shot(sess, navigate=True, overlay=None):  # fix29 old photo d
 # ==============================================================================
 # INJECTED JAVASCRIPT AUTOMATION (DOM EXECUTION & FAST SCRAPING)
 # ==============================================================================
+# PHONE_FIX: promo popup shudhu panel tick-e na, login/prepare/home-eo
+# bondho hobe. Bet popup-e KOKHONO na (boro/choto/amount/chip guard).
+PROMO_DISMISS_JS = r"""
+(function(){
+  let clicked = 0;
+  const promoPat = /(bonus|christmas|new year|5%|promo|অভিনন্দন|announcement|welcome)/i;
+  const betPat = /(বড়|ছোট|\bbig\b|\bsmall\b|amount|chip)/i;
+  document.querySelectorAll(
+      '.van-popup, .van-dialog, .dialog-box, .announcement-box, ' +
+      '.bonus-dialog, [class*="popup" i], [class*="modal" i]').forEach(function(d){
+    if (d.closest && d.closest('#drx-prediction-hud')) return;
+    const r = d.getBoundingClientRect();
+    if (r.width < 50 || r.height < 50) return;
+    const txt = d.innerText || '';
+    if (!promoPat.test(txt) || betPat.test(txt)) return;
+    const btns = d.querySelectorAll(
+        'button, .van-button, .van-dialog__confirm, ' +
+        '.announcement-dialog__button, div[role="button"], ' +
+        '.van-popup__close-icon, .dialog-close, .close-btn');
+    for (const b of btns) {
+      const bt = (b.innerText || '').trim().toLowerCase();
+      const cls = String(b.className || '');
+      if (bt === 'নিশ্চিত করুন' || bt === 'confirm' || bt === 'close' ||
+          bt === '×' || bt === '✕' || /close/i.test(cls)) {
+        try { b.click(); clicked++; } catch(e){}
+        break;
+      }
+    }
+  });
+  return clicked;
+})();
+"""
+
+def _dismiss_promo(sid, where, times=3):
+    """PHONE_FIX: promo popup koyekbar try kore bondho, log-e proman."""
+    total = 0
+    for _i in range(max(1, times)):
+        try:
+            _n = safe_tab_execute(
+                sid, lambda drv: drv.execute_script(PROMO_DISMISS_JS),
+                timeout=3.0)
+            if _n:
+                total += int(_n)
+                print(f"[WORKER] PHONE_FIX promo dismissed where={where} "
+                      f"try={_i + 1} clicked={_n}", flush=True)
+                time.sleep(0.6)
+            else:
+                time.sleep(0.5)
+        except Exception:
+            pass
+    return total
+
+def _inject_panel_home(sid, where, balance=0):
+    """PHONE_FIX: WINGO ready-r agei home page-e WINZY-MARTINGALE panel
+    dekhao (promo-r upore, max z-index). START ekhane chaple flag
+    wingo_ready-te clear hobe, tai age theke trade shuru hobe na."""
+    if _panel is None:
+        return
+    try:
+        _panel.start_panel_server()
+        _status = {"balance": float(balance or 0), "target": 0,
+                   "bet": "--", "step": 1, "total_steps": 5,
+                   "signal": "SCAN",
+                   "status": "LOGIN OK - WINGO khulche...",
+                   "period": "", "remaining": 30 - (bst_now().second % 30),
+                   "wins": 0, "losses": 0, "trading": False}
+        def _inj(drv):
+            drv.execute_script(_panel.PANEL_INIT_JS)
+            return drv.execute_script(
+                _panel.PANEL_UPDATE_JS, json.dumps(_status))
+        _r = safe_tab_execute(sid, _inj, timeout=3.0)
+        print(f"[WORKER] PHONE_FIX panel injected where={where} "
+              f"promo={bool(isinstance(_r, dict) and _r.get('promo'))}",
+              flush=True)
+    except Exception as _e:
+        print(f"[WORKER] PHONE_FIX panel inject failed where={where} "
+              f"{type(_e).__name__}", flush=True)
+
 MODAL_AUTO_DISMISSER_JS = """
 (function(){
     const sweepModals = () => {
         const targetBonusDialogs = document.querySelectorAll('.announcement-box, .dialog-box, .bonus-dialog, .van-popup, .van-dialog');
         targetBonusDialogs.forEach(dialog => {
-            const txt = (dialog.innerText || '').toLowerCase();
-            if (txt.includes('announcement') || txt.includes('bonus') || txt.includes('usdt') || txt.includes('notice') || txt.includes('welcome')) {
-                const confBtn = dialog.querySelector('button, .van-button, .van-dialog__confirm, div[role="button"]');
-                if (confBtn) {
-                    try { confBtn.click(); } catch(e){}
+            const rawTxt = dialog.innerText || '';
+            const txt = rawTxt.toLowerCase();
+            // PANEL_FIX: bet popup-e kokhono nischit/confirm click na.
+            // Boro/choto/big/small/amount/chip/bet thakle dialog chharo.
+            if (/(বড়|ছোট|\\bbig\\b|\\bsmall\\b|amount|chip)/i.test(rawTxt)) return;
+            if (/(bonus|christmas|new year|5%|promo|অভিনন্দন|announcement|usdt|notice|welcome)/i.test(rawTxt)) {
+                const btns = dialog.querySelectorAll('button, .van-button, .van-dialog__confirm, div[role="button"], .van-popup__close-icon, .dialog-close, .close-btn');
+                for (const confBtn of btns) {
+                    const bt = (confBtn.innerText || '').trim().toLowerCase();
+                    const cls = String(confBtn.className || '');
+                    if (bt === 'নিশ্চিত করুন' || bt === 'confirm' ||
+                        bt === 'close' || bt === '×' || bt === '✕' ||
+                        /close/i.test(cls)) {
+                        try { confBtn.click(); } catch(e){}
+                        console.log('[WORKER] PANEL_FIX promo popup dismissed');
+                        break;
+                    }
                 }
                 try { dialog.remove(); } catch(e){}
             }
         });
 
+        // API_ONLY_FIX: confirm/primary/danger button click na (bet popup
+        // confirm hoye violet bet porte pare); shudhu close icon.
         const directSelectors = [
-            '.van-dialog__confirm', '.dialog-confirm', '.van-button--primary',
-            '.van-popup__close-icon', '.van-overlay', '.dialog-close', '.close-btn',
-            'button[class*="close" i]', 'button[class*="confirm" i]', 'div[class*="close" i]',
-            '.announcement-box .close', '.modal-mask', '.reward-receive-btn',
-            'button.van-dialog__cancel', '.van-button--danger'
+            '.van-popup__close-icon', '.dialog-close', '.close-btn',
+            'button[class*="close" i]', 'div[class*="close" i]',
+            '.announcement-box .close', 'button.van-dialog__cancel'
         ];
         directSelectors.forEach(sel => {
             document.querySelectorAll(sel).forEach(el => {
@@ -1525,7 +1905,7 @@ MODAL_AUTO_DISMISSER_JS = """
         clickableNodes.forEach(node => {
             if (node && node.offsetParent !== null && !node.closest('#drx-prediction-hud')) {
                 const txt = (node.innerText || '').trim().toLowerCase();
-                if (txt === 'নিশ্চিত করুন' || txt === 'confirm' || txt === 'receive' || txt === 'got it' || txt === '確定' || txt === 'close' || txt === 'ok') {
+                if (txt === 'receive' || txt === 'got it' || txt === 'close') {  // API_ONLY_FIX: confirm click na
                     try { node.click(); } catch(e){}
                 }
             }
@@ -1533,6 +1913,8 @@ MODAL_AUTO_DISMISSER_JS = """
 
         document.querySelectorAll('.van-overlay, .van-dialog, .modal-backdrop').forEach(overlay => {
             if (overlay && overlay.offsetParent !== null && !overlay.closest('#drx-prediction-hud')) {
+                // PANEL_FIX: bet popup remove-o koro na
+                if (/(বড়|ছোট|\\bbig\\b|\\bsmall\\b|amount|chip)/i.test(overlay.innerText || '')) return;
                 try { overlay.remove(); } catch(e){}
             }
         });
@@ -1652,10 +2034,23 @@ WINGO_PERSISTENT_NAV_JS = """
 const targetUrl = arguments[0];
 
 (function(){
-    document.querySelectorAll('.announcement-box, .bonus-dialog, .van-overlay, .van-dialog').forEach(el => {
+    // AUDIT_FIX: age jekono dialog-er prothom button click hoto --
+    // bet popup-e confirm pore violet bet hote parto. Ekhon shudhu
+    // announcement/bonus dialog, bet text thakle haat na, ar shudhu
+    // exact confirm/close button.
+    document.querySelectorAll('.announcement-box, .bonus-dialog, .van-dialog').forEach(el => {
         try {
-            const btn = el.querySelector('button, .van-button--primary');
-            if (btn) btn.click();
+            const txt = el.innerText || '';
+            if (/(বড়|ছোট|\\bbig\\b|\\bsmall\\b|amount|chip)/i.test(txt)) return;
+            if (!/(bonus|christmas|new year|5%|promo|announcement|notice|welcome|অভিনন্দন)/i.test(txt)) return;
+            const btns = el.querySelectorAll('button, .van-button, .van-popup__close-icon, .dialog-close, .close-btn');
+            for (const btn of btns) {
+                const bt = (btn.innerText || '').trim().toLowerCase();
+                if (bt === 'নিশ্চিত করুন' || bt === 'confirm' || bt === 'close' ||
+                    bt === '×' || bt === '✕' || /close/i.test(String(btn.className || ''))) {
+                    btn.click(); break;
+                }
+            }
             el.remove();
         } catch(e){}
     });
@@ -1701,7 +2096,7 @@ const hash = window.location.hash || '';
 const href = window.location.href || '';
 const bodyText = document.body ? document.body.innerText : '';
 
-document.querySelectorAll('.van-dialog__confirm, .dialog-close, .van-popup__close-icon, button[class*="close" i], .van-dialog button').forEach(btn => {
+document.querySelectorAll('.dialog-close, .van-popup__close-icon, button[class*="close" i]').forEach(btn => {  // API_ONLY_FIX: confirm click na
     try { btn.click(); } catch(e){}
 });
 
@@ -1868,6 +2263,7 @@ if (hudPlan && planPreview) {
 if _panel is not None:
     WINGO_INIT_HUD_JS = _panel.PANEL_INIT_JS
 
+# AUDIT_FIX: DO NOT CALL -- UI click bet (violet risk), API-only ekhon.
 EXECUTE_BIDIRECTIONAL_ORDER_JS = r"""
 const targetSide = String(arguments[0] || '').toUpperCase().trim();
 const rawAmt = arguments[1];
@@ -2080,6 +2476,17 @@ def execute_worker_login(chat_id, sid, phone, password, login_url, site_name, an
         })
         terminate_session_cleanly(sid)
         return
+    # AUDIT_FIX: ekta-i VNC screen; onno user active thakle ditiyo login
+    # screen/session ulta-palta korbe. Worker-eo busy check (race atkate).
+    for _bsid, _b in list(active_sessions.items()):
+        if _bsid != sid and _b.get("chat_id") != chat_id and (
+                _b.get("is_trading") or _b.get("wingo_ready_done")):
+            emit_event_to_manager("LOGIN_FAILED", {
+                "session_id": sid, "chat_id": chat_id,
+                "site_name": site_name,
+                "reason": "SCREEN BUSY: ekhon onno user screen use korche, ektu pore abar try koro.",
+                "anim_msg_id": anim_msg_id})
+            return
     for _old_sid, _old in list(active_sessions.items()):  # fix46 stop previous platform
         if _old_sid != sid and _old.get("chat_id") == chat_id:
             _old["is_trading"] = False
@@ -2103,6 +2510,7 @@ def execute_worker_login(chat_id, sid, phone, password, login_url, site_name, an
     try:
         driver, handle = allocate_session_tab(sid, login_url)
         safe_tab_execute(sid, lambda drv: drv.execute_script(MODAL_AUTO_DISMISSER_JS))
+        _dismiss_promo(sid, "login_page", times=2)  # PHONE_FIX
     except Exception as e:
         logger.error(f"Failed to allocate session for {sid}: {e}")
         emit_event_to_manager("LOGIN_FAILED", {
@@ -2128,7 +2536,10 @@ def execute_worker_login(chat_id, sid, phone, password, login_url, site_name, an
     logger.info(f"[{WORKER_ALIAS}] LOGIN FORM DUMP: {_form}")
 
     fill_ok = False
-    for _ in range(60):
+    for _try in range(60):
+        if _try == 30:  # AUDIT_FIX: form na ele ekbar login page reload
+            safe_tab_execute(sid, lambda drv: drv.get(login_url))
+            time.sleep(1.5)
         res = safe_tab_execute(sid, lambda drv: drv.execute_script(AUTO_FILL_AND_CLICK_JS, phone, password))
         if res == "SUCCESS":
             fill_ok = True
@@ -2211,6 +2622,10 @@ def execute_worker_login(chat_id, sid, phone, password, login_url, site_name, an
     })
 
     safe_tab_execute(sid, lambda drv: drv.execute_script(MODAL_AUTO_DISMISSER_JS))
+    # PHONE_FIX: home page-e promo bondho + panel dekhao, WINGO ready-r agei
+    _dismiss_promo(sid, "after_login", times=4)
+    _inject_panel_home(sid, "after_login")
+    _dismiss_promo(sid, "after_login_panel", times=2)
     time.sleep(0.2)  # fix79
 
     emit_event_to_manager("PROGRESS_STAGE", {
@@ -2230,13 +2645,17 @@ def execute_worker_login(chat_id, sid, phone, password, login_url, site_name, an
         "phone": phone,
         "worker_id": NODE_ID,
         "anim_msg_id": anim_msg_id,
-        "screenshot_b64": _fix28_capture_shot(active_sessions.get(sid, {}), navigate=False, overlay=False)
+        "screenshot_b64": ""  # NO_SHOT_FIX
     })
 
 def execute_worker_prepare_wingo(chat_id, sid, wingo_url, site_name):
     sess = active_sessions.get(sid)
     if not sess:
         return
+    # PHONE_FIX: prepare shurutei promo bondho + home panel
+    _dismiss_promo(sid, "prepare_start", times=3)
+    _inject_panel_home(sid, "prepare_start",
+                       sess.get("cur_bal") or sess.get("current_balance") or 0)
     # fix10b: real balance lives on profile /#/main, Wingo wallet stays 0.00
     profile_bal = 0.0
     try:
@@ -2247,6 +2666,8 @@ def execute_worker_prepare_wingo(chat_id, sid, wingo_url, site_name):
         if _pb:
             profile_bal = float(_pb)
         print(f"[WORKER] PROFILE BALANCE: {profile_bal}", flush=True)
+        _dismiss_promo(sid, "profile_main", times=3)  # PHONE_FIX
+        _inject_panel_home(sid, "profile_main", profile_bal)  # PHONE_FIX
     except Exception as _e:
         print(f"[WORKER] PROFILE BALANCE FAILED: {_e}", flush=True)
 
@@ -2273,7 +2694,7 @@ def execute_worker_prepare_wingo(chat_id, sid, wingo_url, site_name):
     if verified and is_ready:
         # fix54 token install-এর পর page home-এ ফিরতে পারে; UI route দিয়ে
         # আবার Wingo page খুলে photo নাও
-        sess["wingo_shot"] = _fix28_capture_shot(sess, navigate=False, overlay=True)  # fix81 fast ready
+        sess["wingo_shot"] = ""  # NO_SHOT_FIX
     safe_tab_execute(sid, lambda drv: drv.execute_script("if (window.__SWEEPER_INTERVAL) { clearInterval(window.__SWEEPER_INTERVAL); window.__SWEEPER_INTERVAL = null; }"))
     current_bal = 0.0
     _fix54_api_bal = None
@@ -2298,6 +2719,14 @@ def execute_worker_prepare_wingo(chat_id, sid, wingo_url, site_name):
             time.sleep(1.0)
         if profile_bal > 0:
             current_bal = float(profile_bal)
+    if current_bal <= 0:  # BLACK_FIX: balance 0 niye WINGO_READY na, API refresh
+        try:
+            _api_bal = _fix21_refresh_api_balance(sess)
+            if _api_bal and float(_api_bal) > 0:
+                current_bal = float(_api_bal)
+                print(f"[WORKER] BLACK_FIX API BALANCE FOR WINGO_READY: {current_bal}", flush=True)
+        except Exception:
+            pass
     print(f"[WORKER] FINAL BALANCE FOR WINGO_READY: {current_bal} (profile={profile_bal})", flush=True)
     sess["current_balance"] = current_bal
     sess["cur_bal"] = current_bal
@@ -2316,12 +2745,24 @@ def execute_worker_prepare_wingo(chat_id, sid, wingo_url, site_name):
         print("[WORKER] fix46 prepare superseded; WINGO_READY skipped", flush=True)
         return
     sess["wingo_ready_done"] = True  # fix82
+    try:  # PANEL_FIX: login-er por panel screen-e, START ekhan thekei
+        if _panel is not None:
+            _panel.clear_stop(); _panel.clear_start()
+            _panel.start_panel_server()
+            safe_tab_execute(sid, lambda drv: drv.execute_script(
+                _panel.PANEL_INIT_JS))
+            threading.Thread(target=_panel_idle_watcher,
+                             args=(chat_id, sid, site_name),
+                             daemon=True).start()
+    except Exception:
+        pass
+    safe_tab_execute(sid, lambda drv: _bring_window_front(drv, "wingo_ready"))
     emit_event_to_manager("WINGO_READY", {
         "session_id": sid,
         "chat_id": chat_id,
         "site_name": site_name,
         "live_balance": current_bal,
-        "screenshot_b64": sess.get("wingo_shot") or _fix28_capture_shot(sess, navigate=True)
+        "screenshot_b64": ""  # NO_SHOT_FIX
     })
 
 # ==============================================================================
@@ -2338,7 +2779,7 @@ def worker_monitor_trading_loop(chat_id, sid, site_name):
     safe_tab_execute(sid, lambda drv: drv.execute_script(WINGO_INIT_HUD_JS))
     try:  # PANEL_FIX: notun trading-e purono STOP flag muche web panel chalu
         if _panel is not None:
-            _panel.clear_stop()
+            _panel.clear_stop(); _panel.clear_start()
             _panel.start_panel_server()
     except Exception:
         pass
@@ -2391,6 +2832,9 @@ def worker_monitor_trading_loop(chat_id, sid, site_name):
     elif initial_bal > 0:  # fix72
         target_profit = round(initial_bal * 0.10, 2)
         target_goal = round(initial_bal + target_profit, 2)
+    target_goal = _cap_target(initial_bal, target_goal)  # AUDIT_FIX
+    if initial_bal > 0 and target_goal > initial_bal:
+        target_profit = round(target_goal - initial_bal, 2)
     sess["total_steps"] = total_steps  # fix70
     sess["target_goal"] = target_goal  # fix70
     sess["target_profit"] = target_profit  # fix70
@@ -2520,9 +2964,21 @@ def worker_monitor_trading_loop(chat_id, sid, site_name):
             state["panel_last_tick"] = time.time()
             _rem_panel = 30 - (bst_now().second % 30)
             if _panel_tick(sid, sess, state, target_goal, total_steps, _rem_panel):
-                print("[WORKER] PANEL STOP TRADE -> trading bondho", flush=True)
+                # PANEL_FIX: STOP = pause, browser/session thakbe,
+                # panel-e abar START TRADE asbe (video-r moto).
+                print("[WORKER] PANEL STOP TRADE -> pause, START button ferot",
+                      flush=True)
                 sess["is_trading"] = False
-                terminate_session_cleanly(sid)
+                try:
+                    if _panel is not None:
+                        _panel.clear_stop(); _panel.clear_start()
+                    safe_tab_execute(sid, lambda drv: drv.execute_script(
+                        "window.__PANEL_START=false;window.__PANEL_STOP=false;"))
+                except Exception:
+                    pass
+                threading.Thread(target=_panel_idle_watcher,
+                                 args=(chat_id, sid, site_name),
+                                 daemon=True).start()
                 return
 
         def _check_logout(drv):
@@ -2561,6 +3017,42 @@ def worker_monitor_trading_loop(chat_id, sid, site_name):
         seconds = now_bst.second
         remaining_seconds = 30 - (seconds % 30)
         current_cycle = int(time.time() // 30)
+
+        # PANEL_FIX: timer 00:00-te atke thakle full reload NA (reload-e
+        # SPA home/white page-e chole jay); hash ghuiye WinGo route-e
+        # ferot ano. Shudhu bet dispatch window 6-24s er baire, pending
+        # bet na thakle, cycle-e ekbar. Panel _panel_tick need_init-e
+        # nijei abar init hobe.
+        _pending_bet = bool(state.get("last_bet_period")
+                            and state.get("last_evaluated_period") != state.get("last_bet_period"))
+        if (remaining_seconds >= 27 and not _pending_bet
+                and state.get("panel_reload_cycle") != current_cycle):
+            state["panel_reload_cycle"] = current_cycle
+            _wingo_hash = "#/" + str(sess.get("wingo_url") or "").split("/#/")[-1]
+            if "WinGo" not in _wingo_hash:
+                _wingo_hash = "#/saasLottery/WinGo?gameCode=WinGo_30S&lottery=WinGo"
+            _stale = safe_tab_execute(sid, lambda drv: drv.execute_script("""
+                const target = arguments[0];
+                if (!location.hash.includes('WinGo')) {
+                  location.hash = target;
+                  return 'RENAV_HOME';
+                }
+                const hud = document.getElementById('drx-prediction-hud');
+                const els = Array.from(document.querySelectorAll('*')).filter(e =>
+                  e.children.length === 0 &&
+                  !(hud && hud.contains(e)) &&
+                  /^(00:00|0\\s*0\\s*:\\s*0\\s*0)$/.test((e.innerText || '').trim()) &&
+                  ((parseFloat(getComputedStyle(e).fontSize) || 0) >= 40 ||
+                   e.getBoundingClientRect().height >= 60));
+                if (els.length) {
+                  location.hash = '#/';
+                  setTimeout(() => { location.hash = target; }, 300);
+                  return 'RENAV_STALE';
+                }
+                return 'OK';
+            """, _wingo_hash), timeout=3.0)
+            if _stale in ('RENAV_STALE', 'RENAV_HOME'):
+                print(f"[WORKER] PANEL_FIX stale timer -> hash renav ({_stale})", flush=True)
 
         # fix15: bet window খোলার আগেই Wingo page-এ ফিরে যাও (prepare-এর মতো retry loop)
         if False and 21 <= remaining_seconds <= 29 and state.get("fix12_nav_cycle") != current_cycle:
@@ -2953,6 +3445,12 @@ def worker_monitor_trading_loop(chat_id, sid, site_name):
                                           f"balance={float(_fix22_bal):.2f} bet={_fix22_capped}", flush=True)
                                     _bet_amount = _fix22_capped
                                 sess["fix19_last_attempt_issue"] = _issue
+                                # UI_CLICK_VISUAL: API bet-er age video-r moto
+                                # visible click, round-e ekbar, deri hole skip
+                                if (_remain >= 12 and state.get(
+                                        "visual_click_cycle") != current_cycle):
+                                    state["visual_click_cycle"] = current_cycle
+                                    _ui_click_visual(sid, signal_side)
                                 _ok, _res = _fix20_place_wingobet(_api_tok, _issue, signal_side, amount=_bet_amount)  # fix78
                                 if _ok:
                                     active_period = _issue
@@ -2987,13 +3485,13 @@ def worker_monitor_trading_loop(chat_id, sid, site_name):
                         sess["current_balance"] = float(cur_b_check)
                         sess["last_bal_ts"] = time.time()
 
+                    # API_ONLY_FIX: UI click bet bondho. API bet na hole
+                    # ei round-e bet hobe na (violet/color bet atkate).
                     if sess.get("fix18_api_cycle") == current_cycle:
                         order_result = {"status": "SUCCESS", "via": "api"}
                     else:
-                        order_result = safe_tab_execute(
-                            sid,
-                            lambda drv: drv.execute_script(EXECUTE_BIDIRECTIONAL_ORDER_JS, signal_side, stake_amount, active_period)
-                        )
+                        order_result = {"status": "FAILED", "via": "api_only"}
+                        print("[WORKER] API_ONLY: API bet hoy nai, UI bet bondho, ei round skip", flush=True)
 
                     if not (isinstance(order_result, dict) and order_result.get("status") == "SUCCESS"):
                         # fix12: bet বসেনি — page Wingo-তে ফিরিয়ে আবার চেষ্টা করো
@@ -3012,10 +3510,8 @@ def worker_monitor_trading_loop(chat_id, sid, site_name):
                             if not _fix15_ok:
                                 safe_tab_execute(sid, lambda drv: drv.get(sess.get("wingo_url")))
                                 time.sleep(2.0)
-                            order_result = safe_tab_execute(
-                                sid,
-                                lambda drv: drv.execute_script(EXECUTE_BIDIRECTIONAL_ORDER_JS, signal_side, stake_amount, active_period)
-                            )
+                            # API_ONLY_FIX: retry-teo UI bet na
+                            order_result = {"status": "FAILED", "via": "api_only"}
 
                     if isinstance(order_result, dict) and order_result.get("status") == "SUCCESS" and order_result.get("via") != "api":
                         state["trades_done"] += 1
@@ -3103,32 +3599,50 @@ def worker_task_listener():
 
                     target_goal = float(task.get("target_goal") or task.get("target_amount") or task.get("target") or 0.0)
                     total_steps = max(2, min(10, int(task.get("total_steps") or task.get("steps") or task.get("target_steps") or task.get("target_step") or 3)))  # fix56
-
-                    active_sessions[sid] = {
-                        "chat_id": chat_id,
-                        "session_id": sid,
-                        "site_name": site_name,
-                        "login_url": login_url,
-                        "wingo_url": wingo_url,
-                        "phone": phone,
-                        "password": password,
-                        "is_trading": False,
-                        "current_balance": 0.0,
-                        "cur_bal": 0.0,
-                        "last_bal_ts": 0.0,
-                        "target_goal": target_goal,
-                        "total_steps": total_steps,
-                        "created_at": time.time(),
-                        "last_activity": time.time(),
-                        "lock": threading.Lock()  # fix46 timeout task শেষ না হলে lock ছাড়বে না
-                    }
-
                     anim_msg_id = task.get("anim_msg_id")
-                    threading.Thread(
-                        target=execute_worker_login,
-                        args=(chat_id, sid, phone, password, login_url, site_name, anim_msg_id),
-                        daemon=True
-                    ).start()
+
+                    # VNC_LINK_FIX: ekta-i shared VNC screen. Onno user-er
+                    # session cholle ditiyo login ekhane atke dao, na hole
+                    # ek-i screen/token/panel ulta-palta hobe. Nijer abar
+                    # login (same chat) cholbe, purono session supersede hobe.
+                    _other_user_active = any(
+                        _s.get("chat_id") != chat_id
+                        for _s in list(active_sessions.values()))
+                    if _other_user_active:
+                        print("[WORKER] VNC_LINK_FIX screen busy, "
+                              "ditiyo user login atkano holo", flush=True)
+                        emit_event_to_manager("LOGIN_FAILED", {
+                            "session_id": sid,
+                            "chat_id": chat_id,
+                            "site_name": site_name,
+                            "reason": ("এখন screen-এ আরেকজন user আছে। "
+                                       "একটু পরে আবার /start দিয়ে চেষ্টা করো।"),
+                            "anim_msg_id": anim_msg_id
+                        })
+                    else:
+                        active_sessions[sid] = {
+                            "chat_id": chat_id,
+                            "session_id": sid,
+                            "site_name": site_name,
+                            "login_url": login_url,
+                            "wingo_url": wingo_url,
+                            "phone": phone,
+                            "password": password,
+                            "is_trading": False,
+                            "current_balance": 0.0,
+                            "cur_bal": 0.0,
+                            "last_bal_ts": 0.0,
+                            "target_goal": target_goal,
+                            "total_steps": total_steps,
+                            "created_at": time.time(),
+                            "last_activity": time.time(),
+                            "lock": threading.Lock()  # fix46 timeout task শেষ না হলে lock ছাড়বে না
+                        }
+                        threading.Thread(
+                            target=execute_worker_login,
+                            args=(chat_id, sid, phone, password, login_url, site_name, anim_msg_id),
+                            daemon=True
+                        ).start()
 
             action_pkt = firebase_sync_http(f"terminals/{NODE_ID}/action", "GET")
             if action_pkt and isinstance(action_pkt, dict):
@@ -3217,7 +3731,7 @@ def worker_task_listener():
                     if _fix22_bal is None:
                         _fix22_bal = float(sess.get("cur_bal") or sess.get("current_balance") or 0.0)
                     _fix22_step = int(sess.get("current_step") or (int(sess.get("step_idx", 0) or 0) + 1))
-                    _fix28_shot = _fix28_capture_shot(sess, navigate=False, overlay=True) if kind == "REQUEST_TELEMETRY" else ""  # fix82
+                    _fix28_shot = ""  # NO_SHOT_FIX: telemetry-teo chobi na
                     emit_event_to_manager("LIVE_TELEMETRY", {
                         "screenshot_b64": _fix28_shot,
                         "session_id": sid,

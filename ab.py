@@ -124,6 +124,11 @@ bot = telebot.TeleBot(TOKEN, parse_mode="HTML")
 
 CHANNEL_USERNAME = os.environ.get("CHANNEL_USERNAME", "@mxmoinff")
 CHANNEL_URL = os.environ.get("CHANNEL_URL", "https://t.me/mxmoinff")
+# VNC_LINK_FIX: login-er por user-ke screen link pathano hobe.
+# Railway domain bodlale env VNC_URL diye bodlano jabe, code bodlate hobe na.
+VNC_URL = os.environ.get(
+    "VNC_URL",
+    "https://moin-ai-server-production.up.railway.app/vnc.html").strip()
 SUPER_ADMIN_ID = int(os.environ.get("SUPER_ADMIN_ID", 7984412790))
 OWNER_USERNAME = os.environ.get("OWNER_USERNAME", "@mxmoinff")
 
@@ -141,6 +146,7 @@ SPINNER_FRAMES = ["◴", "◷", "◶", "◵"]
 user_sessions = {}
 active_sessions = {}
 _fix86_stopped_sids = set()  # fix86
+_vnc_link_sent_sids = set()  # VNC_LINK_FIX: ek login session-e link ekbar-i
 
 PLATFORMS = {
     "site_amarclub": {
@@ -936,6 +942,25 @@ def _fix30_edit_photo_dashboard(chat_id, sess, caption, keyboard, shot="", force
             return True
         except Exception:
             pass
+        # NO_SHOT_FIX: chobi nai / text message-e caption edit hobe na;
+        # text edit try koro, na hole niche notun text message jabe.
+        if not shot:
+            try:
+                bot.edit_message_text(caption, chat_id=chat_id, message_id=msg_id,
+                                      parse_mode="HTML", reply_markup=keyboard)
+                return True
+            except Exception as exc:
+                if "not modified" in str(exc).lower():
+                    return True
+    if not shot:
+        # NO_SHOT_FIX: photo chara dashboard text hishebe pathao
+        try:
+            msg = bot.send_message(chat_id, caption, parse_mode="HTML",
+                                   reply_markup=keyboard)
+            sess["last_dashboard_msg_id"] = msg.message_id
+            return True
+        except Exception:
+            return False
     if shot:
         try:
             img = io.BytesIO(base64.b64decode(shot)); img.name = "wingo.jpg"
@@ -1503,12 +1528,9 @@ def find_best_worker():
         candidates.sort(key=lambda x: (x[2], x[1]))
         return candidates[0][0]
 
-    if all_terminals and isinstance(all_terminals, dict):
-        for tid, tinfo in all_terminals.items():
-            if isinstance(tinfo, dict):
-                hb = float(tinfo.get("heartbeat", 0))
-                if now - hb <= 25.0:
-                    return tid
+    # VNC_LINK_FIX: busy worker-e ditiyo user pathano hobe na. Ekhon ekta-i
+    # shared VNC screen, tai onno user login korle ek-i screen/session
+    # ulta-palta hoto. FREE/IDLE na thakle None -> user-ke busy bola hobe.
     return None
 
 def dispatch_task_to_worker(worker_id, task_payload):
@@ -1542,6 +1564,42 @@ def _fix46_is_stale_event(chat_id, sid, ev_type):
         _active = active_sessions.get(active_sid, {})
         if float(_sess.get("created_at") or 0) > float(_active.get("created_at") or 0):
             return False
+    return True
+
+
+def _send_vnc_link_once(chat_id, sid, sess=None):
+    """VNC_LINK_FIX: login hole user-ke screen link pathao, session-e ekbar.
+
+    LOGIN_SUCCESS-e pathano hoy; kono karone miss hole WINGO_READY-te abar
+    try hobe, kintu dedupe set thakay ek session-e dubar jabe na.
+    """
+    if not chat_id or not sid or sid in _vnc_link_sent_sids:
+        return False
+    if isinstance(sess, dict) and sess.get("vnc_link_sent"):
+        _vnc_link_sent_sids.add(sid)
+        return False
+    # Agei mark koro: LOGIN_SUCCESS ar WINGO_READY pray ekshathe eleo
+    # ekta-i message jabe. Pathano fail hole mark tule newa hobe.
+    _vnc_link_sent_sids.add(sid)
+    text = (
+        "<b>✅ Login হয়ে গেছে!</b>\n\n"
+        "তোমার screen-এর link:\n"
+        f"<code>{VNC_URL}</code>\n\n"
+        "Link-এ ঢুকে password দিয়ে Connect করো। "
+        "Screen-এ <b>WINZY-MARTINGALE</b> panel আসবে, "
+        "ওখান থেকে <b>START TRADE</b> চাপ দাও।"
+    )
+    try:
+        bot.send_message(chat_id, text)
+    except Exception as ex:
+        _vnc_link_sent_sids.discard(sid)
+        print(f"[MANAGER] VNC link pathano fail chat={chat_id} "
+              f"err={type(ex).__name__}", flush=True)
+        return False
+    if isinstance(sess, dict):
+        sess["vnc_link_sent"] = True
+    print(f"[MANAGER] VNC link pathano hoyeche sid_tail={str(sid)[-6:]}",
+          flush=True)
     return True
 
 
@@ -1672,6 +1730,7 @@ def worker_events_listener():
                             else:
                                 msg = bot.send_message(chat_id, caption, reply_markup=get_start_screen_keyboard(sid))
                                 sess["last_dashboard_msg_id"] = msg.message_id
+                            _send_vnc_link_once(chat_id, sid, sess)  # VNC_LINK_FIX
 
                         elif ev_type == "LOGIN_FAILED":
                             site_name = ev_data.get("site_name", "") or sess.get("site_name", "Amar Club")
@@ -1723,6 +1782,7 @@ def worker_events_listener():
                             else:
                                 msg = bot.send_message(chat_id, config_caption, reply_markup=get_setup_param_keyboard(sid))
                                 sess["last_dashboard_msg_id"] = msg.message_id
+                            _send_vnc_link_once(chat_id, sid, sess)  # VNC_LINK_FIX fallback
 
                         elif ev_type == "TARGET_ACHIEVED":
                             start_b = float(ev_data.get("start_balance", 0.0))
@@ -1835,7 +1895,7 @@ def worker_events_listener():
                             _photo_ok = _fix30_edit_photo_dashboard(
                                 chat_id, sess, report, get_trading_control_keyboard(sid),
                                 ev_data.get("screenshot_b64") or "", force_new=False)  # fix90 same session photo
-                            print(f"[MANAGER] fix80 telemetry photo ok={_photo_ok} shot_len={len(str(ev_data.get('screenshot_b64') or ''))}", flush=True)
+                            print(f"[MANAGER] AUDIT_FIX telemetry dashboard ok={_photo_ok} shot_len={len(str(ev_data.get('screenshot_b64') or ''))} (shot_len 0 = chobi na, text)", flush=True)
 
                         elif ev_type == "BALANCE_RESPONSE":
                             try:
@@ -3180,8 +3240,9 @@ def handle_user_text(message):
         target_worker = find_best_worker()
         if not target_worker:
             bot.edit_message_text(
-                f"<b>﴾ ✖ {to_vip_text('NO WORKERS AVAILABLE')} ✖ ﴿</b>\n\n"
-                f"No active worker nodes found in cluster. Please ensure at least one <code>worker.py</code> instance is running.",
+                f"<b>﴾ ✖ {to_vip_text('SCREEN BUSY')} ✖ ﴿</b>\n\n"
+                "এখন screen-এ আরেকজন user আছে, তাই তোমার login এখন "
+                "নেওয়া যাচ্ছে না। একটু পরে আবার /start দিয়ে চেষ্টা করো।",
                 chat_id=chat_id,
                 message_id=sess["last_dashboard_msg_id"]
             )
@@ -3405,12 +3466,8 @@ if __name__ == "__main__":
             bot.polling(non_stop=True, interval=1, timeout=20)
         except ApiTelegramException as ex:
             if ex.error_code == 409:
-                print(f"[!] 409 Conflict: Another instance is polling. Waiting 3s to take over...")
-                try:
-                    bot.remove_webhook(drop_pending_updates=True)
-                except Exception:
-                    pass
-                time.sleep(3)
+                print(f"[!] 409 Conflict: Another instance is polling. Waiting 5s (AUDIT_FIX: pending update drop na)...")
+                time.sleep(5)
             else:
                 print(f"[!] Telegram API error {ex.error_code}: {ex.description}. Retrying in 5s...")
                 time.sleep(5)

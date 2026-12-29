@@ -1,7 +1,7 @@
 FROM debian:bookworm-slim
-ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 DISPLAY=:99 HEADLESS=0 WINDOW_W=430 WINDOW_H=850
+ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 DISPLAY=:99 HEADLESS=0 WINDOW_W=412 WINDOW_H=915
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-pip firefox-esr xvfb x11vnc novnc websockify fluxbox \
+    python3 python3-pip firefox-esr xvfb x11vnc novnc websockify fluxbox wmctrl xdotool x11-utils \
     ca-certificates curl wget unzip fonts-noto fonts-noto-color-emoji procps \
  && rm -rf /var/lib/apt/lists/*
 # geckodriver (arch-aware)

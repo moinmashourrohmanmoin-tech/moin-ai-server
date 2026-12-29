@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATUS_FILE = os.path.join(BASE_DIR, "panel_status.json")
 STOP_FLAG = os.path.join(BASE_DIR, "panel_stop.flag")
+START_FLAG = os.path.join(BASE_DIR, "panel_start.flag")
 SHOT_FILE = os.path.join(BASE_DIR, "panel_shot.png")
 PANEL_PORT = int(os.environ.get("PANEL_PORT", "8899") or 8899)
 
@@ -101,10 +102,103 @@ def clear_stop():
         pass
 
 
+def request_start():
+    try:
+        with open(START_FLAG, "w", encoding="utf-8") as f:
+            f.write(str(time.time()))
+        return True
+    except Exception:
+        return False
+
+
+def start_requested():
+    try:
+        return os.path.exists(START_FLAG)
+    except Exception:
+        return False
+
+
+def clear_start():
+    try:
+        if os.path.exists(START_FLAG):
+            os.remove(START_FLAG)
+    except Exception:
+        pass
+
+
 # PANEL_FIX: floating panel injected into the game page (video style).
 PANEL_INIT_JS = r"""
 (function(){
   window.__PANEL_STOP = window.__PANEL_STOP || false;
+  window.__PANEL_START = window.__PANEL_START || false;
+  // PANEL_FIX: stuck big 0 0 timer overlay lukao (shudhu remaining > 5 hole,
+  // asol shesh 5s countdown lukabe na). Panel/button/input kokhono na.
+  window.__PANEL_HIDE_STUCK = function(remaining){
+    try {
+      const rem = Number(remaining);
+      if (!isFinite(rem)) return;
+      if (rem <= 5) {
+        document.querySelectorAll('[data-panel-hidden]').forEach(function(e){
+          e.style.display = ''; e.removeAttribute('data-panel-hidden');
+        });
+        return;
+      }
+      const now = Date.now();
+      if (now - (window.__PANEL_STUCK_LAST || 0) < 2000) return;
+      window.__PANEL_STUCK_LAST = now;
+      const pat = /^(00:00|0\s*0\s*:\s*0\s*0|0\s+0)$/;
+      const hud = document.getElementById('drx-prediction-hud');
+      document.querySelectorAll('body *').forEach(function(e){
+        if (hud && (e === hud || hud.contains(e))) return;
+        const tag = (e.tagName || '').toUpperCase();
+        if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'A' ||
+            tag === 'SELECT' || tag === 'TEXTAREA') return;
+        const txt = (e.innerText || '').trim();
+        let target = null;
+        if (e.children.length === 0 && pat.test(txt)) target = e;
+        else if (e.children.length === 0 && txt === '0' && e.parentElement &&
+                 pat.test((e.parentElement.innerText || '').trim()) &&
+                 !(hud && hud.contains(e.parentElement)) &&
+                 e.parentElement !== document.body) target = e.parentElement;
+        else if (e.children.length > 0 && e.children.length <= 4 &&
+                 pat.test(txt) && e !== document.body) target = e;
+        if (!target || target.hasAttribute('data-panel-hidden')) return;
+        const fs = parseFloat(getComputedStyle(target).fontSize) || 0;
+        const h = target.getBoundingClientRect().height || 0;
+        if (fs >= 40 || h >= 60) {
+          target.style.display = 'none';
+          target.setAttribute('data-panel-hidden', '1');
+        }
+      });
+    } catch(err){}
+  };
+  if (!window.__PANEL_WOKE) {
+    window.__PANEL_WOKE = true;
+    try { window.dispatchEvent(new Event('focus')); } catch(err){}
+    try { document.dispatchEvent(new Event('visibilitychange')); } catch(err){}
+  }
+  // PANEL_FIX: viewport chowra (~500 CSS px) hole page computer-moto
+  // stretched hoye jay, tai #app phone-maper column-e (max 412px)
+  // majhkhane rakho. Zoom na: 412px column-i phone layout, panel
+  // body-te fixed tai panel-er size/drag bodlabe na.
+  {
+    let st = document.getElementById('panel-fill-style');
+    if (!st) {
+      st = document.createElement('style');
+      st.id = 'panel-fill-style';
+      document.head.appendChild(st);
+    }
+    // PHONE_FIX: Firefox window min-width ~502, Xvfb screen 412.
+    // Tai #app/popup 412px column BAME boshao (center korle dan dik
+    // VNC screen-er baire kete jay), panel-o bame -- sob visible.
+    st.textContent = 'html,body{margin:0!important;padding:0!important;'
+      + 'background:#eee!important;overflow-x:hidden!important}'
+      + '#app{width:412px!important;max-width:412px!important;'
+      + 'margin-left:0!important;margin-right:auto!important}'
+      + '.van-popup,.van-dialog,.dialog-box,.announcement-box{'
+      + 'max-width:412px!important}'
+      + '.van-popup--center,.van-dialog{left:206px!important}';
+  }
   let hud = document.getElementById('drx-prediction-hud');
   if (hud && document.getElementById('panel-stop-btn')) return 'PANEL_OK';
   if (!hud) {
@@ -112,12 +206,12 @@ PANEL_INIT_JS = r"""
     hud.id = 'drx-prediction-hud';
     document.body.appendChild(hud);
   }
-  hud.style.cssText = 'position:fixed;top:8px;right:8px;z-index:999999;'
+  hud.style.cssText = 'position:fixed;top:8px;left:8px;z-index:2147483647;'  // PHONE_FIX: bame, 412 screen-e sobsomoy visible (drag kora jay)
     + 'background:rgba(5,5,5,0.94);border:2px solid #00c853;border-radius:10px;'
-    + 'padding:10px;color:#fff;font-family:monospace;width:190px;'
+    + 'padding:10px;color:#fff;font-family:monospace;width:175px;touch-action:none;user-select:none;'
     + 'box-shadow:0 4px 18px rgba(0,0,0,0.7);pointer-events:auto;';
   hud.innerHTML =
-      '<div style="font-weight:bold;font-size:15px;text-align:center">WINZY WINGO</div>'
+      '<div style="font-weight:bold;font-size:15px;text-align:center">WINZY-MARTINGALE</div>'
     + '<div style="border:1px solid #333;border-radius:6px;padding:6px;margin:7px 0;text-align:center">'
     +   '<div style="font-size:9px;color:#aaa">LIVE BAL / TARGET</div>'
     +   '<b id="panel-bal" style="font-size:18px">-- / --</b></div>'
@@ -128,13 +222,46 @@ PANEL_INIT_JS = r"""
     + '<div style="font-size:11px;color:#00e5ff" id="panel-status">SCAN...</div>'
     + '<div style="font-size:10px;color:#8b949e" id="panel-wl">W:0 L:0</div>'
     + '<button id="panel-stop-btn" style="width:100%;margin-top:8px;padding:9px;'
-    +   'background:#d32f2f;color:#fff;border:none;border-radius:7px;'
-    +   'font-weight:bold;font-size:14px;cursor:pointer">STOP TRADE</button>';
+    +   'background:#00c853;color:#fff;border:none;border-radius:7px;'
+    +   'font-weight:bold;font-size:14px;cursor:pointer">START TRADE</button>';
   document.getElementById('panel-stop-btn').onclick = function(){
-    window.__PANEL_STOP = true;
-    this.innerText = 'STOPPING...';
+    if (this.dataset.trading === '1') {
+      window.__PANEL_STOP = true;
+      this.innerText = 'STOPPING...';
+    } else {
+      window.__PANEL_START = true;
+      window.__PANEL_STOP = false;
+      this.innerText = 'STARTING...';
+    }
     this.style.background = '#555';
   };
+  // PANEL_FIX: drag panel by touch/mouse (STOP button excluded), clamp in viewport
+  if (!hud.__dragInstalled) {
+    hud.__dragInstalled = true;
+    hud.style.cursor = 'move';
+    let drag = null;
+    hud.addEventListener('pointerdown', function(e){
+      if (e.target && e.target.id === 'panel-stop-btn') return;
+      const r = hud.getBoundingClientRect();
+      hud.__dragged = true;
+      drag = {dx: e.clientX - r.left, dy: e.clientY - r.top};
+      hud.style.left = r.left + 'px'; hud.style.top = r.top + 'px';
+      hud.style.right = 'auto';
+      try { hud.setPointerCapture(e.pointerId); } catch(err){}
+      e.preventDefault();
+    });
+    hud.addEventListener('pointermove', function(e){
+      if (!drag) return;
+      const w = hud.offsetWidth, h = hud.offsetHeight;
+      let x = Math.max(0, Math.min(e.clientX - drag.dx, window.innerWidth - w));
+      let y = Math.max(0, Math.min(e.clientY - drag.dy, window.innerHeight - h));
+      hud.style.left = x + 'px'; hud.style.top = y + 'px';
+      e.preventDefault();
+    });
+    const endDrag = function(){ drag = null; };
+    hud.addEventListener('pointerup', endDrag);
+    hud.addEventListener('pointercancel', endDrag);
+  }
   if (!window.__PANEL_TIMER_INT) {
     window.__PANEL_TIMER_INT = setInterval(function(){
       const d = new Date();
@@ -152,26 +279,187 @@ PANEL_INIT_JS = r"""
 # Returns true if STOP TRADE was pressed in the page.
 PANEL_UPDATE_JS = r"""
 const s = JSON.parse(arguments[0] || '{}');
+// PANEL_FIX: Tigro bonus promo popup (Christmas/New Year 5% bonus)
+// screen dheke panel lukiye dey. Promo hole nischit/confirm/close
+// click kore bondho koro. Bet popup-e KOKHONO na: text-e boro/choto/
+// big/small/amount/chip/bet thakle oi dialog-e haat-i debe na.
+let promoDismissed = false;
+try {
+  const promoPat = /(bonus|christmas|new year|5%|promo|অভিনন্দন)/i;
+  const betPat = /(বড়|ছোট|\bbig\b|\bsmall\b|amount|chip)/i;  // AUDIT_FIX: promo-te bet word thakleo dismiss; bet popup-e amount/chip/big/small thakei
+  document.querySelectorAll(
+      '.van-popup, .van-dialog, .dialog-box, .announcement-box, ' +
+      '[class*="popup" i], [class*="modal" i]').forEach(function(d){
+    if (promoDismissed) return;
+    if (d.closest && d.closest('#drx-prediction-hud')) return;
+    const cs = getComputedStyle(d);
+    const r = d.getBoundingClientRect();
+    if (cs.display === 'none' || cs.visibility === 'hidden' ||
+        r.width < 50 || r.height < 50) return;
+    const txt = d.innerText || '';
+    if (!promoPat.test(txt) || betPat.test(txt)) return;
+    const btns = d.querySelectorAll(
+        'button, .van-button, .van-dialog__confirm, div[role="button"], ' +
+        '.van-popup__close-icon, .dialog-close, .close-btn');
+    for (const b of btns) {
+      const bt = (b.innerText || '').trim().toLowerCase();
+      const cls = String(b.className || '');
+      if (bt === 'নিশ্চিত করুন' || bt === 'confirm' || bt === 'close' ||
+          bt === '×' || bt === '✕' || /close/i.test(cls)) {
+        b.click();
+        promoDismissed = true;
+        break;
+      }
+    }
+  });
+} catch(err){}
 if (!document.getElementById('panel-stop-btn')) {
   // panel was wiped (e.g. screenshot overlay) -> caller re-injects init
-  return {stop: !!window.__PANEL_STOP, need_init: true};
+  return {stop: !!window.__PANEL_STOP, start: !!window.__PANEL_START,
+          need_init: true, promo: promoDismissed};
 }
+// PANEL_FIX: promo popup pore DOM-e ele panel-er upore uthe jay.
+// Proti update-e panel-ke body-r shesh-e ano + max z-index dao.
+try {
+  const hudEl = document.getElementById('drx-prediction-hud');
+  if (hudEl) {
+    hudEl.style.zIndex = '2147483647';
+    if (!hudEl.__dragged && !hudEl.style.left) {
+      hudEl.style.left = '8px'; hudEl.style.right = 'auto';  // PHONE_FIX
+    }
+    if (hudEl.parentElement === document.body &&
+        document.body.lastElementChild !== hudEl) {
+      document.body.appendChild(hudEl);
+    }
+  }
+} catch(err){}
 const set = (id, v) => { const e = document.getElementById(id); if (e) e.innerText = v; };
 set('panel-bal', Number(s.balance||0).toFixed(2) + ' / ' + Number(s.target||0).toFixed(0));
 set('panel-bet', s.bet);
 set('panel-step', s.step + '/' + s.total_steps);
 set('panel-signal', s.signal || 'SCAN');
 set('panel-status', s.status || 'SCAN...');
+try {
+  const btn = document.getElementById('panel-stop-btn');
+  if (btn) {
+    btn.dataset.trading = s.trading ? '1' : '0';
+    if (s.trading) {
+      btn.innerText = 'STOP TRADE'; btn.style.background = '#d32f2f';
+      window.__PANEL_START = false;
+    } else if (window.__PANEL_START) {
+      btn.innerText = 'STARTING...'; btn.style.background = '#555';
+    } else {
+      btn.innerText = 'START TRADE'; btn.style.background = '#00c853';
+    }
+  }
+} catch(err){}
 set('panel-wl', 'W:' + (s.wins||0) + ' L:' + (s.losses||0)
     + (s.period ? ' | ' + String(s.period).slice(-6) : ''));
-return {stop: !!window.__PANEL_STOP, need_init: false};
+// PANEL_FIX: API bet click-e dekha jay na, tai video-r moto visual-only
+// highlight: notun BET SUCCESSFUL hole game page-er BIG/SMALL button-e
+// 1.2s glow/pulse + "BET BIG 1" label. Kono click/confirm NA (purple risk).
+try {
+  const stTxt = String(s.status || '');
+  const m = stTxt.match(/BET\s+(?:SUCCESSFUL|PLACED)\s+(BIG|SMALL)\s+([\d.]+)/i);
+  let side = null, amt = null;
+  if (m) { side = m[1].toUpperCase(); amt = m[2]; }
+  else if (/BET\s+(?:SUCCESSFUL|PLACED)/i.test(stTxt) &&
+           /^(BIG|SMALL)$/i.test(String(s.signal || ''))) {
+    side = String(s.signal).toUpperCase(); amt = s.bet;
+  }
+  const key = side ? [s.period || '', side, amt].join('|') : '';
+  if (window.__PANEL_LAST_BET_KEY === undefined) {
+    window.__PANEL_LAST_BET_KEY = key;  // prothom load-e purono bet highlight na
+  } else if (!side) {
+    if (!s.period) window.__PANEL_LAST_BET_KEY = '';
+  } else if (key !== window.__PANEL_LAST_BET_KEY) {
+    window.__PANEL_LAST_BET_KEY = key;
+    const hud = document.getElementById('drx-prediction-hud');
+    let best = null, bestScore = -1;
+    document.querySelectorAll('body *').forEach(function(e){
+      if (hud && (e === hud || hud.contains(e))) return;
+      if (e.id === 'panel-bet-label') return;
+      const txt = (e.innerText || '').trim();
+      const isBn = (txt === 'বড়' || txt === 'ছোট');
+      const txtSide = (txt === 'বড়' || /^big$/i.test(txt)) ? 'BIG'
+        : (txt === 'ছোট' || /^small$/i.test(txt)) ? 'SMALL' : null;
+      if (txtSide !== side) return;
+      const r = e.getBoundingClientRect();
+      let pointer = false;
+      try {
+        pointer = getComputedStyle(e).cursor === 'pointer' ||
+          (e.parentElement &&
+           getComputedStyle(e.parentElement).cursor === 'pointer');
+      } catch(err){}
+      if (isBn && !((r.width >= 80 && r.height >= 30) || pointer)) return;
+      if (r.width < 30 || r.height < 20 ||
+          r.width > window.innerWidth * 0.6 || r.height > 200) return;
+      let score = Math.min(r.width * r.height / 1000, 60);
+      if ((e.tagName || '') === 'BUTTON' ||
+          e.getAttribute('role') === 'button') score += 100;
+      if (pointer) score += 50;
+      if (r.top < window.innerHeight * 0.75) score += 30;
+      if (score > bestScore) { bestScore = score; best = e; }
+    });
+    if (best) {
+      const color = side === 'BIG' ? '#00c853' : '#ff9800';
+      if (window.__PANEL_BET_HL_TIMER) clearTimeout(window.__PANEL_BET_HL_TIMER);
+      const prev = window.__PANEL_BET_HL;
+      if (prev && prev.el) {
+        prev.el.style.outline = prev.outline;
+        prev.el.style.boxShadow = prev.boxShadow;
+      }
+      const oldLabel = document.getElementById('panel-bet-label');
+      if (oldLabel) oldLabel.remove();
+      window.__PANEL_BET_HL = {el: best, outline: best.style.outline || '',
+                               boxShadow: best.style.boxShadow || ''};
+      best.style.outline = '4px solid ' + color;
+      best.style.boxShadow = '0 0 22px 6px ' + color;
+      try {
+        best.animate(
+          [{transform: 'scale(1)'}, {transform: 'scale(1.07)'},
+           {transform: 'scale(1)'}],
+          {duration: 1200, easing: 'ease-in-out'});
+      } catch(err){}
+      const r = best.getBoundingClientRect();
+      const label = document.createElement('div');
+      label.id = 'panel-bet-label';
+      label.innerText = 'BET ' + side + ' ' + amt;
+      label.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;'
+        + 'left:' + (r.left + r.width / 2) + 'px;top:' + r.top + 'px;'
+        + 'transform:translate(-50%,-130%);background:' + color + ';'
+        + 'color:#fff;font-family:monospace;font-weight:bold;font-size:14px;'
+        + 'padding:4px 10px;border-radius:7px;white-space:nowrap;'
+        + 'box-shadow:0 4px 14px rgba(0,0,0,0.55)';
+      document.body.appendChild(label);
+      try {
+        label.animate([{opacity: 1}, {opacity: 1}, {opacity: 0}],
+                      {duration: 1200, easing: 'ease-in-out'});
+      } catch(err){}
+      window.__PANEL_BET_HL_TIMER = setTimeout(function(){
+        const cur = window.__PANEL_BET_HL;
+        if (cur && cur.el) {
+          cur.el.style.outline = cur.outline;
+          cur.el.style.boxShadow = cur.boxShadow;
+        }
+        window.__PANEL_BET_HL = null;
+        const l = document.getElementById('panel-bet-label');
+        if (l) l.remove();
+      }, 1200);
+    }
+  }
+} catch(err){}
+// PANEL_FIX: s.remaining = worker-er remaining_seconds (abc.py _panel_status)
+if (window.__PANEL_HIDE_STUCK) window.__PANEL_HIDE_STUCK(s.remaining);
+return {stop: !!window.__PANEL_STOP, start: !!window.__PANEL_START,
+        need_init: false, promo: promoDismissed};
 """
 
 # PANEL_FIX: combined video-like view: game screenshot full-screen with the
-# WINZY WINGO panel floating top-right over it (like the user's video).
+# WINZY-MARTINGALE panel floating top-right over it (like the user's video).
 _PAGE = """<!doctype html><html><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
-<title>WINZY WINGO</title></head>
+<title>WINZY-MARTINGALE</title></head>
 <body style="background:#000;color:#fff;font-family:monospace;margin:0;padding:0">
 <div id=wrap style="position:relative;max-width:480px;margin:0 auto;min-height:100vh;background:#111">
 <img id=shot alt="" style="width:100%;display:none">
@@ -179,7 +467,7 @@ _PAGE = """<!doctype html><html><head><meta charset=utf-8>
 game page loading...<br><span style="font-size:12px">bot START hole ekhane game page dekhabe</span></div>
 <div style="position:absolute;top:8px;right:8px;width:185px;background:rgba(5,5,5,0.94);
 border:2px solid #00c853;border-radius:10px;padding:10px;box-shadow:0 4px 18px rgba(0,0,0,0.7)">
-<div style="font-weight:bold;font-size:16px;text-align:center">WINZY WINGO</div>
+<div style="font-weight:bold;font-size:16px;text-align:center">WINZY-MARTINGALE</div>
 <div style="border:1px solid #333;border-radius:6px;padding:6px;margin:7px 0;text-align:center">
 <div style="font-size:9px;color:#aaa">LIVE BAL / TARGET</div>
 <b id=bal style="font-size:19px">-- / --</b></div>
@@ -189,9 +477,9 @@ border:2px solid #00c853;border-radius:10px;padding:10px;box-shadow:0 4px 18px r
 &nbsp;<b id=rem style="color:#39d353">--</b></div>
 <div id=st style="color:#00e5ff;font-size:11px;margin-top:4px">SCAN...</div>
 <div id=wl style="color:#8b949e;font-size:10px">W:0 L:0</div>
-<button id=stopbtn onclick="stopTrade()" style="width:100%;margin-top:8px;padding:10px;
-background:#d32f2f;color:#fff;border:none;border-radius:7px;font-weight:bold;
-font-size:15px;cursor:pointer">STOP TRADE</button>
+<button id=stopbtn onclick="toggleTrade()" style="width:100%;margin-top:8px;padding:10px;
+background:#00c853;color:#fff;border:none;border-radius:7px;font-weight:bold;
+font-size:15px;cursor:pointer">START TRADE</button>
 </div></div>
 <script>
 const shot=document.getElementById('shot'),loading=document.getElementById('loading');
@@ -206,10 +494,15 @@ sig.innerText=s.signal||'SCAN';
 rem.innerText='00:'+String(Math.max(0,Number(s.remaining)||0)).padStart(2,'0');
 st.innerText=s.status||'SCAN...';
 wl.innerText='W:'+(s.wins||0)+' L:'+(s.losses||0)+(s.period?' | '+String(s.period).slice(-6):'');
+const b=document.getElementById('stopbtn'); b.dataset.trading=s.trading?'1':'0';
+b.innerText=s.trading?'STOP TRADE':'START TRADE';
+b.style.background=s.trading?'#d32f2f':'#00c853';
 }catch(e){st.innerText='bot cholche na / status nai';}}
-async function stopTrade(){const b=document.getElementById('stopbtn');
-b.innerText='STOPPING...';b.style.background='#555';
-await fetch('/stop',{method:'POST'});st.innerText='STOP pathano hoyeche';}
+async function toggleTrade(){const b=document.getElementById('stopbtn');
+const trading=b.dataset.trading==='1';
+b.innerText=trading?'STOPPING...':'STARTING...';b.style.background='#555';
+await fetch(trading?'/stop':'/start',{method:'POST'});
+st.innerText=trading?'STOP pathano hoyeche':'START pathano hoyeche';}
 tick(); setInterval(tick,1000);
 refreshShot(); setInterval(refreshShot,2000);
 </script></body></html>"""
@@ -248,7 +541,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(_PAGE, "text/html; charset=utf-8")
 
     def do_POST(self):
-        if self.path.startswith("/stop"):
+        if self.path.startswith("/start"):
+            clear_stop(); request_start()
+            self._send('{"ok":true,"start":true}')
+        elif self.path.startswith("/stop"):
             request_stop()
             self._send('{"ok":true,"stop":true}')
         elif self.path.startswith("/clear"):
