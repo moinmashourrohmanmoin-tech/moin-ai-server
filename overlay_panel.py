@@ -191,13 +191,20 @@ PANEL_INIT_JS = r"""
     // PHONE_FIX: Firefox window min-width ~502, Xvfb screen 412.
     // Tai #app/popup 412px column BAME boshao (center korle dan dik
     // VNC screen-er baire kete jay), panel-o bame -- sob visible.
+    // PHONE2_FIX: Firefox min-width-e inner ~502 CSS px, #app 412
+    // hole dan dike grey faka thake (computer layout). #app-ke
+    // innerWidth/412 zoom diye puro screen bhoriye dao: dekhte
+    // phone-er motoi, grey nai. inner 412 hole zoom=1.
+    const _z = Math.max(1, window.innerWidth / 412);
+    window.__PHONE_ZOOM = _z;
     st.textContent = 'html,body{margin:0!important;padding:0!important;'
-      + 'background:#eee!important;overflow-x:hidden!important}'
+      + 'background:#f5f5f5!important;overflow-x:hidden!important;'
+      + 'width:100%!important}'
       + '#app{width:412px!important;max-width:412px!important;'
-      + 'margin-left:0!important;margin-right:auto!important}'
+      + 'margin:0!important;zoom:' + _z + '!important}'
       + '.van-popup,.van-dialog,.dialog-box,.announcement-box{'
       + 'max-width:412px!important}'
-      + '.van-popup--center,.van-dialog{left:206px!important}';
+      + '.van-popup--center,.van-dialog{left:50%!important}';
   }
   let hud = document.getElementById('drx-prediction-hud');
   if (hud && document.getElementById('panel-stop-btn')) return 'PANEL_OK';
@@ -206,9 +213,9 @@ PANEL_INIT_JS = r"""
     hud.id = 'drx-prediction-hud';
     document.body.appendChild(hud);
   }
-  hud.style.cssText = 'position:fixed;top:8px;left:8px;z-index:2147483647;'  // PHONE_FIX: bame, 412 screen-e sobsomoy visible (drag kora jay)
+  hud.style.cssText = 'position:fixed;top:8px;right:8px;left:auto;z-index:2147483647;'  // PHONE_FIX: bame, 412 screen-e sobsomoy visible (drag kora jay)
     + 'background:rgba(5,5,5,0.94);border:2px solid #00c853;border-radius:10px;'
-    + 'padding:10px;color:#fff;font-family:monospace;width:175px;touch-action:none;user-select:none;'
+    + 'padding:8px;color:#fff;font-family:monospace;width:160px;touch-action:none;user-select:none;'
     + 'box-shadow:0 4px 18px rgba(0,0,0,0.7);pointer-events:auto;';
   hud.innerHTML =
       '<div style="font-weight:bold;font-size:15px;text-align:center">WINZY-MARTINGALE</div>'
@@ -328,9 +335,19 @@ try {
   const hudEl = document.getElementById('drx-prediction-hud');
   if (hudEl) {
     hudEl.style.zIndex = '2147483647';
-    if (!hudEl.__dragged && !hudEl.style.left) {
-      hudEl.style.left = '8px'; hudEl.style.right = 'auto';  // PHONE_FIX
+    if (!hudEl.__dragged) {
+      hudEl.style.right = '8px'; hudEl.style.left = 'auto';  // PHONE2_FIX top-right
     }
+    // PHONE2_FIX: page bodlale zoom abar boshao, grey jeno na ashe
+    try {
+      const _z2 = Math.max(1, window.innerWidth / 412);
+      const _st = document.getElementById('panel-fill-style');
+      if (_st && Math.abs(_z2 - (window.__PHONE_ZOOM || 1)) > 0.01) {
+        window.__PHONE_ZOOM = _z2;
+        _st.textContent = _st.textContent.replace(
+          /zoom:[\d.]+!important/, 'zoom:' + _z2 + '!important');
+      }
+    } catch(err){}
     if (hudEl.parentElement === document.body &&
         document.body.lastElementChild !== hudEl) {
       document.body.appendChild(hudEl);

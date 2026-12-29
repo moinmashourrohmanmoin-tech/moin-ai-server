@@ -1371,6 +1371,10 @@ def _bring_window_front(driver, where=""):
                   "windowraise", "windowsize", "412", "915",
                   "windowmove", "0", "0"],
                  ["wmctrl", "-a", "Firefox"],
+                 ["wmctrl", "-r", ":ACTIVE:", "-e", "0,0,0,412,915"],
+                 # PHONE2_FIX: fluxbox fullscreen (selenium
+                 # fullscreen_window na, oita kalo screen dito)
+                 ["wmctrl", "-r", ":ACTIVE:", "-b", "add,fullscreen"],
                  ["wmctrl", "-r", ":ACTIVE:", "-e", "0,0,0,412,915"]):
         try:
             if shutil.which(_cmd[0]):
@@ -1388,7 +1392,7 @@ def _bring_window_front(driver, where=""):
         _r = driver.get_window_rect()
         _iw = driver.execute_script(
             "return window.innerWidth + 'x' + window.innerHeight")
-        print(f"[WORKER] BLACK_FIX window {where} rect={_r} "
+        print(f"[WORKER] PHONE2_FIX window {where} rect={_r} "
               f"inner={_iw} title={driver.title!r} "
               f"url={driver.current_url}", flush=True)
     except Exception as _e:
@@ -1426,6 +1430,21 @@ def allocate_session_tab(session_id, target_url):
     options.set_preference("browser.sidebar.alwaysOpen", False)
     options.set_preference("browser.toolbars.bookmarks.visibility", "never")
     options.set_preference("browser.tabs.inTitlebar", 0)
+    # PHONE2_FIX: Firefox tab/address bar lukao (userChrome.css).
+    # Profile dir age banano hoto kintu options-e deoa hoto na.
+    try:
+        _chrome = os.path.join(profile_dir, "chrome")
+        os.makedirs(_chrome, exist_ok=True)
+        with open(os.path.join(_chrome, "userChrome.css"), "w") as _f:
+            _f.write("#TabsToolbar,#nav-bar,#PersonalToolbar,#titlebar,"
+                     "#sidebar-box,#sidebar-header{display:none!important}"
+                     "\n")
+        options.set_preference(
+            "toolkit.legacyUserProfileCustomizations.stylesheets", True)
+        options.add_argument("-profile")
+        options.add_argument(profile_dir)
+    except Exception:
+        pass
 
     if os.path.exists("/data/data/com.termux/files/usr/bin/firefox"):
         options.binary_location = "/data/data/com.termux/files/usr/bin/firefox"
@@ -2711,9 +2730,49 @@ def execute_worker_prepare_wingo(chat_id, sid, wingo_url, site_name):
         print(f"[WORKER] fix32 token install failed: {type(_fix32_e).__name__}", flush=True)
 
     if verified and is_ready:
-        # fix54 token install-এর পর page home-এ ফিরতে পারে; UI route দিয়ে
-        # আবার Wingo page খুলে photo নাও
         sess["wingo_shot"] = ""  # NO_SHOT_FIX
+    # PHONE2_FIX: READY-r age WinGo page-e thaktei hobe, home-e na.
+    # Token install page-ke home-e firiye dito, verified/is_ready
+    # false holeo READY chole jeto (screenshot-e home + READY panel).
+    # Ekhon direct URL -> hash -> UI click, protibar check; na hole
+    # READY pathano hobe na, log-e PHONE2_FIX WINGO NAV FAILED.
+    _nav_ok = bool(safe_tab_execute(
+        sid, lambda drv: drv.execute_script(CHECK_WINGO_READY_JS)))
+    for _nav_try in range(3):
+        if _nav_ok:
+            break
+        print(f"[WORKER] PHONE2_FIX wingo nav try={_nav_try + 1} "
+              f"url={safe_tab_execute(sid, lambda drv: drv.current_url)}",
+              flush=True)
+        if _nav_try == 0:
+            safe_tab_execute(sid, lambda drv: drv.get(wingo_url))
+        elif _nav_try == 1:
+            safe_tab_execute(sid, lambda drv: drv.execute_script(
+                "location.hash=arguments[0];",
+                "#/" + wingo_url.split("/#/")[-1]))
+        else:
+            safe_tab_execute(
+                sid,
+                lambda drv: _fix36_ui_open_wingo(
+                    drv, wingo_url.split("/#/")[0]),
+                timeout=60.0)
+        for _ in range(10):
+            time.sleep(0.5)
+            _dismiss_promo(sid, "wingo_nav", times=1)
+            if safe_tab_execute(
+                    sid,
+                    lambda drv: drv.execute_script(CHECK_WINGO_READY_JS)):
+                _nav_ok = True
+                break
+    print(f"[WORKER] PHONE2_FIX WINGO NAV {'OK' if _nav_ok else 'FAILED'} "
+          f"url={safe_tab_execute(sid, lambda drv: drv.current_url)}",
+          flush=True)
+    if not _nav_ok:
+        # home-e READY panel dekhiye user-ke bibhranto koro na
+        return
+    if _panel is not None:
+        safe_tab_execute(sid, lambda drv: drv.execute_script(
+            _panel.PANEL_INIT_JS))
     safe_tab_execute(sid, lambda drv: drv.execute_script("if (window.__SWEEPER_INTERVAL) { clearInterval(window.__SWEEPER_INTERVAL); window.__SWEEPER_INTERVAL = null; }"))
     current_bal = 0.0
     _fix54_api_bal = None
